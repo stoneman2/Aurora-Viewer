@@ -52,6 +52,8 @@
 //!   at 700 (demo::sit_events)
 //! - `sit-ml` / `sit-ml-reclined`: the same seat, upright or tilted, delayed
 //!   400 frames past the loading fade; first person with mouse look on both axes.
+//! - `sit-ml-head` / `sit-ml-reclined-head`: immersive seated view with an
+//!   animation that turns the head independently of the avatar/seat frame.
 //! - `right-click,x,y` / `right-jitter,x,y`: right click with small motion / repeated
 //!   back-and-forth motion: the camera stays still and the menu opens on release
 //! - `right-drag,x,y` / `right-slow,x,y`: held right button with fast / slow motion:
@@ -116,7 +118,7 @@ pub fn steps(spec: &str, frame: u64) -> Vec<Step> {
     let num = |i: usize| parts.get(i).and_then(|v| v.parse::<f32>().ok());
     let mut out = Vec::new();
     match parts.first().copied().unwrap_or("") {
-        "immersive" | "immersive-down" | "immersive-turn" => match frame {
+        "interaction" | "interaction-ui" | "immersive" | "immersive-down" | "immersive-turn" => match frame {
             600 => out.extend([Step::ToggleMouselook, Step::Log]),
             640 if spec == "immersive-down" => out.push(Step::Drag(0.0, 300.0)),
             640 if spec == "immersive-turn" => out.push(Step::Drag(-170.0, 0.0)),
@@ -396,6 +398,8 @@ pub fn steps(spec: &str, frame: u64) -> Vec<Step> {
         | "scripted-sit"
         | "sit-ml"
         | "sit-ml-reclined"
+        | "sit-ml-head"
+        | "sit-ml-reclined-head"
         | "sit-ml-body-on"
         | "sit-ml-body-off"
         | "sit-ml-reclined-body-on"

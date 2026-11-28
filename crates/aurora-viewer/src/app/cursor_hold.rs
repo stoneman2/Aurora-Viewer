@@ -261,7 +261,8 @@ impl App {
             self.release_cursor(false);
         }
         let mouselook = capture && focused && !self.exit_prompt.open;
-        match self.alt_cursor.update(mouselook, self.alt && !self.alt_gr_alone()) {
+        let lease = self.fp_cursor_lease();
+        match self.alt_cursor.update(mouselook, (self.alt && !self.alt_gr_alone()) || lease) {
             Some(AltSwitch::Free) => self.release_cursor(false),
             Some(AltSwitch::Take) => self.set_mouselook_grab(true),
             None => {}
@@ -277,6 +278,9 @@ impl App {
     /// give it back.
     pub(super) fn set_mouselook_grab(&mut self, on: bool) {
         if on {
+            if self.fp_active() && (self.alt_cursor.free() || self.fp_cursor_lease()) {
+                return;
+            }
             self.hold_cursor(false);
         } else {
             self.release_cursor(false);
@@ -309,6 +313,9 @@ impl App {
         // the camera's hold takes over from a pointer hidden by typing
         self.typing_pointer.show();
         let mouselook = self.mouselook_capture_enabled();
+        if mouselook && !self.cursor_hold.held() && self.fp_active() && self.settings.camera.interaction.remember_cursor {
+            self.first_person.saved_cursor = Some(origin);
+        }
         let Some(kind) = self.cursor_hold.take(mouselook, focus, origin) else {
             return;
         };
@@ -370,12 +377,23 @@ impl App {
             // the window goes: no frame to wait for, release it now
             self.unlock_cursor();
         }
-        let Some(back) = self.cursor_hold.give_back(focus_lost) else {
+        let Some(mut back) = self.cursor_hold.give_back(focus_lost) else {
             return;
         };
         let Some(g) = &self.gfx else {
             return;
         };
+        if !focus_lost
+            && self.fp_active()
+            && self.settings.camera.interaction.remember_cursor
+            && let Some((x, y)) = self.first_person.saved_cursor
+        {
+            let size = g.window.inner_size();
+            back = Return::At((
+                x.clamp(0.0, size.width.saturating_sub(1) as f32),
+                y.clamp(0.0, size.height.saturating_sub(1) as f32),
+            ));
+        }
         if back != Return::Stay && wayland(&g.window) {
             // moved while still locked: the only move Wayland allows
             match back {
@@ -422,7 +440,7 @@ impl App {
         self.move_cursor((size.width as f32 / 2.0, size.height as f32 / 2.0));
     }
 
-    fn move_cursor(&mut self, (x, y): (f32, f32)) {
+    pub(super) fn move_cursor(&mut self, (x, y): (f32, f32)) {
         let Some(g) = &self.gfx else {
             return;
         };

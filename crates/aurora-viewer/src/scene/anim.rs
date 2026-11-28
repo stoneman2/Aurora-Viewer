@@ -656,6 +656,9 @@ pub struct Controller {
     pointing: pointing::Pointing,
     /// The look-at target was cleared: HEAD_ROT stops (eyes keep `look`).
     pub look_cleared: bool,
+    /// Our seated immersive camera follows the authored head. Do not rotate
+    /// that head back toward the camera's own look-at target (feedback).
+    pub head_camera: bool,
     /// The head, neck and eyes take the look-at over every animation
     /// (`LOOK_OVER_ANIMATIONS`): our avatar under the photo window's "Look
     /// at camera", so that an AO stand that keys the head does not hold it.
@@ -1181,7 +1184,14 @@ impl Controller {
         // over the animations only (`natural_reach`)
         let mut reach = 1.0;
         // LLHeadRotMotion::onUpdate (in the root frame)
-        if head_w > 0.0 {
+        if self.head_camera {
+            // Lowest-priority rest states release the previous procedural
+            // turn while allowing every authored animation to win, including
+            // animations weaker than the ordinary head-look motion.
+            for joint in [j.torso, j.neck, j.head].into_iter().flatten() {
+                out.push((joint, i32::MIN, 1.0, rig.local_rot[joint], false));
+            }
+        } else if head_w > 0.0 {
             let target = match self.look {
                 Some(look) => {
                     let dist = look.length();
@@ -3360,6 +3370,65 @@ mod tests {
         controller.evaluate(&rig, at(1.02), None, &mut pose);
         let ahead = eye_yaw(&rig, &pose);
         assert!(left - ahead > 0.4, "eyes back ahead: {left} -> {ahead}");
+    }
+
+    #[test]
+    fn seated_head_camera_keeps_authored_pose_without_chasing_look_at() {
+        let rig = rig();
+        let t0 = Instant::now();
+        let mut controller = synchronized_controller();
+        controller.sitting = true;
+        // Breathing still animates the chest. Measure the released turn in
+        // that frame rather than asserting that the whole skeleton is static.
+        let head_in_chest = |c: &Controller| c.posed.chest.unwrap().0.inverse() * c.head_rot().unwrap();
+        let mut pose = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+        controller.look = Some(Vec3::Y);
+        for i in 0..30 {
+            controller.evaluate(&rig, t0 + Duration::from_millis(i * 50), None, &mut pose);
+        }
+        assert!(
+            (controller.head_rot().unwrap() * Vec3::X).y > 0.1,
+            "ordinary look-at turns the head"
+        );
+        controller.head_camera = true;
+        controller.evaluate(&rig, t0 + Duration::from_secs(2), None, &mut pose);
+        assert!(
+            (head_in_chest(&controller) * Vec3::X).abs_diff_eq(Vec3::X, 1e-5),
+            "release the previous procedural turn"
+        );
+        let mut animation = swing(&rig).anim.clone();
+        animation.looping = true;
+        animation.ease_in = 0.0;
+        animation.joints = vec![aurora_assets::JointMotion {
+            joint_name: "mHead".into(),
+            priority: 0,
+            rot_keys: vec![aurora_assets::anim::RotKey {
+                time: 0.0,
+                rotation: Quat::from_rotation_z(0.8),
+            }],
+            pos_keys: Vec::new(),
+        }];
+        let animation = Arc::new(BoundAnim::bind(animation, &rig));
+        let now = t0 + Duration::from_secs(3);
+        controller.sync(&[signal(Uuid::from_u128(0x101699), 1, now)], now, |_| Some(animation.clone()));
+        for i in 0..30 {
+            controller.look = Some(if i % 2 == 0 { Vec3::Y } else { Vec3::NEG_Y });
+            controller.evaluate(&rig, now + Duration::from_millis(i * 50), None, &mut pose);
+            let forward = head_in_chest(&controller) * Vec3::X;
+            assert!(
+                (forward.y.atan2(forward.x) - 0.8).abs() < 1e-4,
+                "even weak authored animation wins over camera look-at"
+            );
+        }
+        controller.head_camera = false;
+        controller.look = Some(Vec3::new(1.0, -1.0, 0.0));
+        for i in 0..30 {
+            controller.evaluate(&rig, now + Duration::from_secs(2) + Duration::from_millis(i * 50), None, &mut pose);
+        }
+        assert!(
+            (controller.head_rot().unwrap() * Vec3::X).y < 0.0,
+            "ordinary look-at resumes after the seated camera ends"
+        );
     }
 
     /// An AO stand that keys the head and neck at priority 7 holds them

@@ -1114,7 +1114,7 @@ when unfocused") is ignored during a screenshot.
 | Variable | Effect |
 |---|---|
 | `AURORA_DEMO_CAM="yaw,pitch,dist"` | Places the camera around the avatar |
-| `AURORA_DEMO_CAMERA=<scenario>` | Camera scenario (see Details), including `head-follow`, `pelvis-follow` and `hand-follow` |
+| `AURORA_DEMO_CAMERA=<scenario>` | Camera scenario (see Details), including `head-follow`, `pelvis-follow`, `hand-follow` and `interaction` |
 | `AURORA_DEMO_DIRECTOR_SHUTTER=<degrees>` | With `AURORA_DEMO_DIRECTOR`, the Director's motion blur on at that shutter angle (1 to 720), its render with a true shutter (see Details) |
 | `AURORA_DEMO_DIRECTOR=1\|play\|lock\|green\|record\|record-alpha\|orbit\|capture\|anim\|montage\|titles\|render` | The Director open on a track of four keyframes around the avatar, that track playing, the view locked on the avatar's neck, the avatar alone on a green screen, a second of the track recorded, the track replaced by an orbit shot round the avatar, a path flown by hand made keyframes, keyframes with an animation, a lens and a time of day, a montage of two shots, fades and titles played, or a second rendered as PNG images (see Details) |
 | `AURORA_DEMO_DIRECTOR_FILM=<file>` | The Director's recording writes its raw frames to that file, with no encoder (see Details) |
@@ -1552,6 +1552,30 @@ when unfocused") is ignored during a screenshot.
   build tools and photo viewfinder, a shortcut on AltGr + G must not also
   trigger plain G (snap / guide). Releasing a key first pressed without
   AltGr must always release it, even if AltGr was held in the meantime.
+
+- **`AURORA_DEMO_CAMERA=interaction`**: launch-only First Person Interaction
+  override; enters mouselook at frame 600. Combine with `AURORA_DEMO_DIALOG=12`
+  or `4` to check the existing script grids without acquiring keyboard focus
+  or releasing capture. `AURORA_DEMO_OPTIONS=camera/3:cogs` opens its separate
+  preferences tab. The launch override is not serialized. Test Alt twice
+  (cursor returns where it was), select a multiline reply, release Alt, and
+  submit with Send. Clicking the world ends typing without touching an object.
+  Check E tap/hold/cancel and click-confirmed pie actions, C freelook while
+  walking, Ctrl+W crouch-walking (must not close a window), Space ascent, X
+  standing under allowed/denied RLVa, and M entry/exit. F has no interaction
+  override. Repeat with the feature off
+  to compare ordinary mouselook and third-person controls.
+  Use `interaction-ui` for a passive Touch label at the crosshair, including
+  on an empty target: the action hint must stay on one line.
+
+- **`AURORA_DEMO_CAMERA=sit-ml-head|sit-ml-reclined-head`**: launch-only immersive
+  override with an independently turned neck/head on the upright or reclined
+  seat. Enter mouselook at frame 760; capture at 850 for the neutral posed view
+  and at 1040 after the scripted vertical/horizontal mouse movements. The
+  camera must face out of the animated eyes, follow head roll/tilt and keep
+  its configured look limits relative to that head. It exits at 1060 and
+  stands at 1100. Settings are not saved. Unit tests additionally exercise
+  reverse-facing and upside-down skeleton poses and camera/head feedback.
 
 - **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|drift,x,y[,n]|zoom-resident|zoom-unloaded|tag|ml|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-ml|sit-ml-reclined|scripted|scripted-sit|head-follow|pelvis-follow|hand-follow`**:
   scenario logged under `demo camera` — Alt+click at (x, y) then drag and

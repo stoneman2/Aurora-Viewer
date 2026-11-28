@@ -125,17 +125,6 @@ impl PickEntry {
         self.radius >= 0.0
     }
 
-    fn camera_bound(&self) -> Option<(Vec3, f32)> {
-        (self.pickable() && !self.aside && !self.skinned).then_some((
-            self.center,
-            if self.radius > 0.0 {
-                self.radius * 1.05 + 0.15
-            } else {
-                f32::INFINITY
-            },
-        ))
-    }
-
     /// What a change of this entry counts as in the profile.
     fn kind(&self) -> Disturbed {
         if self.always { Disturbed::Always } else { Disturbed::Bounded }
@@ -258,8 +247,6 @@ pub struct Candidates {
 /// the search whose surroundings are watched for changes.
 #[derive(Default)]
 pub struct PickIndex {
-    camera: super::camera_collision::Grid,
-    camera_enabled: bool,
     entries: Vec<PickEntry>,
     /// [`class`] bits of the entries (same length).
     classes: Vec<u8>,
@@ -283,21 +270,6 @@ pub struct PickIndex {
 }
 
 impl PickIndex {
-    pub fn enable_camera(&mut self, enabled: bool) {
-        if self.camera_enabled == enabled {
-            return;
-        }
-        self.camera_enabled = enabled;
-        self.camera = Default::default();
-        if enabled {
-            for (idx, entry) in self.entries.iter().enumerate() {
-                self.camera.update(idx, None, entry.camera_bound());
-            }
-        }
-    }
-    pub fn camera_candidates(&self, center: Vec3, radius: f32, out: &mut Vec<usize>) {
-        self.camera.candidates(center, radius, out);
-    }
     /// A separate query for inventory placement; do not disturb hover's watch.
     pub fn ray_candidates(&self, ray: (Vec3, Vec3), out: &mut Vec<usize>) {
         self.candidates(&Probe { ray, depth: None }, out);
@@ -417,9 +389,6 @@ impl PickIndex {
             self.classes.resize(idx + 1, 0);
         }
         let old = std::mem::replace(&mut self.entries[idx], e);
-        if self.camera_enabled {
-            self.camera.update(idx, old.camera_bound(), e.camera_bound());
-        }
         // (the class holds while only the bounds change)
         if old.always != e.always || old.pickable() != e.pickable() || old.aside != e.aside {
             self.forget_class(idx);
@@ -500,7 +469,6 @@ impl PickIndex {
 
     /// Everything is gone (teleport, logout).
     pub fn reset(&mut self) {
-        self.camera = Default::default();
         self.entries.clear();
         self.classes.clear();
         self.unresolved.clear();

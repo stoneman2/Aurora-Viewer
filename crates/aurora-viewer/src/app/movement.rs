@@ -242,7 +242,11 @@ impl App {
         self.toolbar_ui.water_walk_active = prefs.water_walk;
         let height = self.movement_height();
         let position = self.world.agent.position;
-        let direction = crate::movement::horizontal_heading(self.camera.forward(), self.world.agent.forward());
+        let direction = if self.camera.interaction_freelook() {
+            self.world.agent.forward()
+        } else {
+            crate::movement::horizontal_heading(self.camera.forward(), self.world.agent.forward())
+        };
         let water = self.world.main().and_then(|r| r.info.as_ref()).map(|i| i.water_height);
         let near_water = water.is_some_and(|w| (w - position.z).abs() < height * 0.5 + 0.9);
         if prefs.swimming

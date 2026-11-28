@@ -15,7 +15,6 @@ pub mod blend_order;
 mod blender_live;
 pub mod body_physics;
 pub mod build_hologram;
-mod camera_collision;
 pub mod complexity;
 pub mod creation_preview;
 pub(crate) mod default_motions;
@@ -4877,7 +4876,6 @@ impl Scene {
 
     /// Update only worn records when local visibility preferences change.
     pub fn set_immersive_visibility(&mut self, settings: Option<&crate::camera::immersive::Settings>) {
-        self.pick.enable_camera(settings.is_some_and(|s| s.collisions));
         if self.immersive_visibility.as_ref() != settings {
             self.immersive_visibility = settings.cloned();
             self.immersive_visibility_dirty = true;
@@ -6319,6 +6317,15 @@ impl Scene {
             }
             motions.poser = self.poser.get(&owner).zip(model).map(|(pose, model)| (pose.clone(), model));
             motions.sitting = !control && world.objects.get(idx).is_some_and(|o| o.parent_id != 0);
+            motions.head_camera = owner == world.agent_id
+                && world.agent.is_sitting()
+                && self.immersive_visibility.is_some()
+                && !world
+                    .objects
+                    .get(idx)
+                    .and_then(|o| world.objects.parent_of(o))
+                    .and_then(|i| world.objects.get(i))
+                    .is_some_and(|o| o.update_flags & crate::camera::FLAGS_CAMERA_DECOUPLED != 0);
             let preview = if owner == world.agent_id && !self.ik_edit.active {
                 world.animation_preview_clock
             } else {
@@ -6635,6 +6642,12 @@ impl Scene {
     /// Camera placement can then apply the hover-camera preference directly.
     pub fn eyes_offset(&self, world: &World, id: &Uuid) -> Option<Vec3> {
         Some(self.motions.get(id)?.eyes_pos()? - world.avatar_lib.pelvis)
+    }
+
+    /// The same evaluated skeleton as eyes_offset, before the avatar's world
+    /// rotation. Eyeball jitter never enters the seated camera orientation.
+    pub fn head_orientation(&self, id: &Uuid) -> Option<Quat> {
+        self.motions.get(id)?.head_rot()
     }
 
     pub fn rest_eyes_offset(&self, world: &World, id: &Uuid) -> Option<Vec3> {
@@ -7995,6 +8008,7 @@ mod tests {
                 edit_tracking: None,
                 eye_offset: scene.eyes_offset(&world, &owner),
                 rest_eye_offset: scene.rest_eyes_offset(&world, &owner),
+                head_orientation: scene.head_orientation(&owner),
                 follow_joint_offset: scene.joint_offset(&world, &owner, "mHead"),
                 head_offset: scene.head_offset(&world, &owner),
                 draw_distance: 128.0,
@@ -8016,6 +8030,114 @@ mod tests {
             }
             previous = Some(eyes);
         }
+    }
+
+    #[test]
+    fn immersive_seated_camera_faces_the_animated_head_through_turns_and_flips() {
+        use crate::camera::{Camera, CameraSettings, FrameInput};
+        let lib = Arc::new(AvatarLibrary::load());
+        let mut world = World::new(lib.clone());
+        world.agent_id = crate::demo::DEMO_AGENT;
+        for frame in [650, 700] {
+            for event in crate::camera::demo::sit_events("sit-ml-reclined", frame) {
+                if let NetEvent::ObjectUpdates { handle, .. } = &event {
+                    world.main_region = Some(*handle);
+                }
+                world.apply(event);
+            }
+        }
+        let owner = world.agent_id;
+        let mut scene = Scene::new(Default::default(), lib.clone());
+        scene.palette_base(owner);
+        let mut settings = CameraSettings::default();
+        settings.immersive.enabled = true;
+        settings.immersive.half_life = 0.0;
+        settings.immersive.forward = 0.0;
+        settings.immersive.neck_clearance = 0.0;
+        scene.set_immersive_visibility(Some(&settings.immersive));
+        let mut camera = Camera::default();
+        camera.change_to_mouselook(&mut world.agent, &settings, false);
+        let epoch = Instant::now();
+        // Animate the skeleton below the root, not just the seat/object axes.
+        for (i, yaw) in [0.0, 0.7, -1.2, std::f32::consts::PI].into_iter().enumerate() {
+            let mut animation = crate::demo::seat_animation();
+            animation.ease_in = 0.0;
+            for (name, rotation) in [
+                ("mTorso", Quat::from_rotation_y(0.5)),
+                ("mNeck", Quat::from_rotation_z(yaw)),
+                ("mHead", Quat::from_rotation_x(if i == 3 { std::f32::consts::PI } else { 0.4 })),
+            ] {
+                animation.joints.push(aurora_assets::anim::JointMotion {
+                    joint_name: name.into(),
+                    priority: 5,
+                    rot_keys: vec![aurora_assets::anim::RotKey { time: 0.0, rotation }],
+                    pos_keys: Vec::new(),
+                });
+            }
+            let id = Uuid::from_u128(0x101600 + i as u128);
+            scene.anims.insert(id, Arc::new(anim::BoundAnim::bind(animation, &lib.rig)));
+            world.apply(NetEvent::AvatarAnimations {
+                avatar: owner,
+                anims: vec![(id, 1)],
+                sources: Vec::new(),
+            });
+            let now = epoch + std::time::Duration::from_secs(i as u64 * 2 + 1);
+            // Re-evaluate to expose a camera/head-look feedback loop.
+            for step in 0..8 {
+                let now = now + std::time::Duration::from_millis(step * 20);
+                scene.update_poses(&mut world, Vec3::ZERO, now);
+                let input = FrameInput {
+                    dt: 0.02,
+                    now,
+                    steering: false,
+                    build_mode: false,
+                    edit_tracking: None,
+                    eye_offset: scene.eyes_offset(&world, &owner),
+                    rest_eye_offset: scene.rest_eyes_offset(&world, &owner),
+                    head_orientation: scene.head_orientation(&owner),
+                    follow_joint_offset: None,
+                    head_offset: scene.head_offset(&world, &owner),
+                    draw_distance: 128.0,
+                    region_width: 256.0,
+                    aspect: 1.0,
+                };
+                camera.update(&mut world, &settings, &input);
+                camera.recenter_immersive(&mut world.agent);
+                camera.update(&mut world, &settings, &input);
+                let face = scene.face_world(&world, &owner, now).expect("posed face");
+                assert!(camera.forward().abs_diff_eq(face.forward, 3e-5), "face alignment for yaw {yaw}");
+                let index = world.objects.index_of_uuid(&owner).unwrap();
+                let root = Scene::object_transform(&world, index, now, 0).unwrap().1;
+                let head = root * scene.head_orientation(&owner).unwrap();
+                assert!(camera.view_up().abs_diff_eq(head * Vec3::Z, 3e-5), "head roll for yaw {yaw}");
+                assert!(camera.position.abs_diff_eq(scene.eyes_world(&world, &owner, now).unwrap(), 3e-5));
+                camera.look(2.0, -1.0, 1.0, &mut world.agent);
+                camera.update(&mut world, &settings, &input);
+                let relative = head.inverse() * camera.forward();
+                assert!(relative.y < 0.0 && relative.z > 0.0, "right/up in the head frame");
+            }
+        }
+        // Standing releases the pose frame; ordinary mouselook resumes.
+        for event in crate::demo::sit_events(700) {
+            world.apply(event);
+        }
+        let input = FrameInput {
+            dt: 0.02,
+            now: epoch + std::time::Duration::from_secs(10),
+            steering: false,
+            build_mode: false,
+            edit_tracking: None,
+            eye_offset: None,
+            rest_eye_offset: None,
+            head_orientation: Some(Quat::from_rotation_z(std::f32::consts::PI)),
+            follow_joint_offset: None,
+            head_offset: None,
+            draw_distance: 128.0,
+            region_width: 256.0,
+            aspect: 1.0,
+        };
+        camera.update(&mut world, &settings, &input);
+        assert!(camera.forward().abs_diff_eq(world.agent.forward(), 2e-5));
     }
 
     #[test]
@@ -8062,6 +8184,7 @@ mod tests {
             edit_tracking: None,
             eye_offset: scene.eyes_offset(&world, &owner),
             rest_eye_offset: scene.rest_eyes_offset(&world, &owner),
+            head_orientation: scene.head_orientation(&owner),
             follow_joint_offset: scene.joint_offset(&world, &owner, "mHead"),
             head_offset: scene.head_offset(&world, &owner),
             draw_distance: 128.0,

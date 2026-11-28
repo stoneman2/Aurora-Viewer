@@ -21,7 +21,7 @@ impl App {
             flying: self.world.agent.flying,
             flycam: self.joystick.active,
             mouselook: self.camera.mouselook(),
-            show_in_mouselook: self.settings.camera.show_interface_in_mouselook,
+            show_in_mouselook: self.fp_keep_bars(),
             // HideUIControls (LLViewToggleUI), immersive mode included
             ui_hidden: self.interface.hidden,
         })

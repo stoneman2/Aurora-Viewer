@@ -11,6 +11,7 @@ pub mod chat;
 pub mod commands;
 pub mod confirmations;
 pub mod controls;
+pub mod first_person;
 pub mod fun;
 pub mod game_controls;
 pub mod graphics;
@@ -54,6 +55,7 @@ pub fn tabs(page: Page) -> Vec<&'static str> {
             aurora_i18n::tr!("common-viewpoint"),
             aurora_i18n::tr!("common-behavior"),
             aurora_i18n::tr!("common-mouselook"),
+            aurora_i18n::tr!("fpi-title"),
         ],
         Page::Controls => vec![aurora_i18n::tr!("ui-options-page-controls"), aurora_i18n::tr!("joystick-title")],
         Page::Gamepad => vec![

@@ -10660,6 +10660,25 @@ pub const SEAT_ANIM: Uuid = Uuid::from_u128(0xD0D0_A111_0000_0000_0000_0000_0000
 /// A seat's scripted animation (legs bent, pelvis position explicitly reset).
 /// The simulator leaves it signaled at frame 700 until the viewer requests a
 /// stop, so AURORA_DEMO_CAMERA=sit exercises the complete source/stop path.
+/// A head turned away from the avatar root, for seated immersive alignment.
+/// A camera centred on the root instead of the pose looks into the neck.
+pub fn seated_head_animation() -> aurora_assets::Animation {
+    let mut animation = seat_animation();
+    for (joint, rotation) in [
+        ("mTorso", Quat::from_rotation_y(0.5)),
+        ("mNeck", Quat::from_rotation_z(2.4)),
+        ("mHead", Quat::from_rotation_x(0.4)),
+    ] {
+        animation.joints.push(aurora_assets::anim::JointMotion {
+            joint_name: joint.into(),
+            priority: 5,
+            rot_keys: vec![aurora_assets::anim::RotKey { time: 0.0, rotation }],
+            pos_keys: Vec::new(),
+        });
+    }
+    animation
+}
+
 pub fn seat_animation() -> aurora_assets::Animation {
     use aurora_assets::anim::{JointMotion, PosKey, RotKey};
     let mut a = idle_animation();

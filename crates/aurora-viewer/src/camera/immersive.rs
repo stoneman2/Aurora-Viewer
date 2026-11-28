@@ -6,7 +6,7 @@
 use super::{Camera, CameraSettings, FrameInput, interpolant};
 use crate::agent::AgentState;
 use crate::world::World;
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -28,9 +28,6 @@ pub struct Settings {
     /// Zero inherits the ordinary lens; otherwise vertical degrees.
     pub fov: f32,
     pub near: f32,
-    pub collisions: bool,
-    pub clearance: f32,
-    pub recovery: f32,
     pub body_follow: bool,
     pub turn_start: f32,
     pub turn_stop: f32,
@@ -61,9 +58,6 @@ impl Default for Settings {
             neck_clearance: 0.12,
             fov: 0.0,
             near: 0.025,
-            collisions: true,
-            clearance: 0.025,
-            recovery: 0.12,
             body_follow: true,
             turn_start: 55.0,
             turn_stop: 20.0,
@@ -98,8 +92,6 @@ impl Settings {
             self.fov = self.fov.max(20.0);
         }
         fix(&mut self.near, 0.005, 0.1, d.near);
-        fix(&mut self.clearance, 0.005, 0.1, d.clearance);
-        fix(&mut self.recovery, 0.0, 1.0, d.recovery);
         fix(&mut self.turn_start, 1.0, 150.0, d.turn_start);
         fix(
             &mut self.turn_stop,
@@ -137,8 +129,32 @@ pub(super) struct State {
     pub held_heading: Option<f32>,
     pub held: bool,
     pub restore_near: Option<f32>,
-    correction: Vec3,
-    collision_eye: Option<Vec3>,
+    seated: Option<SeatedLook>,
+}
+
+#[derive(Clone)]
+struct SeatedLook {
+    parent: Uuid,
+    head: Quat,
+    yaw: f32,
+    pitch: f32,
+}
+
+impl SeatedLook {
+    fn rotation(&self) -> Quat {
+        self.head * Quat::from_rotation_z(self.yaw) * Quat::from_rotation_y(-self.pitch)
+    }
+
+    fn look(&mut self, yaw: f32, pitch: f32, settings: &Settings) {
+        self.yaw += yaw;
+        self.pitch = crate::agent::clamp_pitch(self.pitch + pitch);
+        if settings.seated_limits {
+            self.yaw = self.yaw.clamp(-settings.look_right.to_radians(), settings.look_left.to_radians());
+            self.pitch = self.pitch.clamp(-settings.look_down.to_radians(), settings.look_up.to_radians());
+        } else {
+            self.yaw = signed_angle(self.yaw);
+        }
+    }
 }
 
 impl State {
@@ -147,8 +163,6 @@ impl State {
             || self.root.is_none_or(|p| p.distance_squared(root) > 16.0)
             || self.eye.is_none_or(|p| p.distance_squared(local) > 0.16);
         let filtered = if reset {
-            self.correction = Vec3::ZERO;
-            self.collision_eye = None;
             local
         } else {
             self.eye
@@ -190,11 +204,10 @@ impl Camera {
             .is_some_and(|a| a.iter().any(|a| crate::world::body::NO_ROTATE_ANIMS.contains(&a.id)));
         let held = active && (s.hold_body || constrained || (s.seated_limits && world.agent.is_sitting()));
         if !active {
+            self.immersive.seated = None;
             self.immersive.eye = None;
             self.immersive.root = None;
             self.immersive.identity = None;
-            self.immersive.correction = Vec3::ZERO;
-            self.immersive.collision_eye = None;
         }
         // A seat's body frame is obtained fresh each update; standing holds its
         // original direction even while the agent frame follows mouse aim.
@@ -222,7 +235,48 @@ impl Camera {
         self.apply_immersive_look(agent, 0.0, 0.0);
     }
 
+    /// Opt-in seated view: the animated head supplies the entire frame, not
+    /// just the eyes' position. Unlike the ordinary LLAgentCamera agent frame,
+    /// mouse offsets and limits remain relative to that pose, including roll.
+    pub(super) fn sync_immersive_head(&mut self, world: &World, s: &CameraSettings, f: &FrameInput) {
+        if !self.immersive_active(s) || !world.agent.is_sitting() || self.avatar.camera_decoupled {
+            self.immersive.seated = None;
+            return;
+        }
+        let parent = world
+            .objects
+            .index_of_uuid(&world.agent_id)
+            .and_then(|i| world.objects.get(i))
+            .and_then(|o| world.objects.parent_of(o))
+            .and_then(|i| world.objects.get(i))
+            .map_or(Uuid::nil(), |o| o.full_id);
+        let local = f
+            .head_orientation
+            .filter(|q| q.is_finite() && q.length_squared() > 1e-6)
+            .map_or(Quat::IDENTITY, Quat::normalize);
+        let head = (self.avatar.render_rotation * local).normalize();
+        match &mut self.immersive.seated {
+            Some(look) if look.parent == parent => look.head = head,
+            look => {
+                *look = Some(SeatedLook {
+                    parent,
+                    head,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                })
+            }
+        }
+    }
+
+    pub(super) fn immersive_head_view(&self) -> Option<Quat> {
+        self.immersive.seated.as_ref().map(SeatedLook::rotation)
+    }
+
     pub(super) fn apply_immersive_look(&mut self, agent: &mut AgentState, yaw_delta: f32, pitch_delta: f32) -> bool {
+        if let Some(look) = &mut self.immersive.seated {
+            look.look(yaw_delta, pitch_delta, &self.immersive.settings);
+            return true;
+        }
         if !self.immersive.held {
             return false;
         }
@@ -257,6 +311,11 @@ impl Camera {
     }
 
     pub fn recenter_immersive(&mut self, agent: &mut AgentState) {
+        if let Some(look) = &mut self.immersive.seated {
+            look.yaw = 0.0;
+            look.pitch = 0.0;
+            return;
+        }
         let forward = self.avatar.render_rotation * Vec3::X;
         agent.yaw = forward.y.atan2(forward.x);
         agent.pitch = 0.0;
@@ -285,119 +344,39 @@ impl Camera {
             f.dt,
         );
         let rotation = self.avatar.render_rotation;
+        let head = self.immersive.seated.as_ref().map_or(rotation, |look| look.head);
         let aim = self.mouselook_aim(&world.agent);
-        let up = if world.agent.is_sitting() { rotation * Vec3::Z } else { Vec3::Z };
-        let horizontal = (aim - up * aim.dot(up)).normalize_or(rotation * Vec3::X);
+        let up = if world.agent.is_sitting() { head * Vec3::Z } else { Vec3::Z };
+        let horizontal = (aim - up * aim.dot(up)).normalize_or(head * Vec3::X);
         let down = (-aim.dot(up)).clamp(0.0, 1.0);
-        let offsets = rotation * Vec3::new(s.immersive.forward, s.immersive.left, s.immersive.up);
+        let offsets = head * Vec3::new(s.immersive.forward, s.immersive.left, s.immersive.up);
         self.avatar.render_root + rotation * filtered + offsets + horizontal * s.immersive.neck_clearance * down * down
     }
-
-    /// Clearance is last, after animation and lens selection. Translate focus
-    /// with the eye so a wall never changes mouse aim.
-    pub fn collide_immersive(&mut self, world: &World, scene: &crate::scene::Scene, s: &CameraSettings, aspect: f32, dt: f32) {
-        if !self.immersive_active(s) || self.anim.is_some() || !s.immersive.collisions {
-            self.immersive.correction = Vec3::ZERO;
-            self.immersive.collision_eye = None;
-            return;
-        }
-        let desired = self.position;
-        let forward = self.forward();
-        let up = self.view_up();
-        let right = forward.cross(up).normalize_or(Vec3::Y);
-        let vertical = right.cross(forward).normalize_or(Vec3::Z);
-        let half_height = self.near * (self.fov_y * 0.5).tan();
-        let half_width = half_height * aspect.max(0.1);
-        let radius = (self.near * self.near + half_width * half_width + half_height * half_height).sqrt() + s.immersive.clearance;
-        let from = self
-            .immersive
-            .collision_eye
-            .filter(|p| p.distance_squared(desired) <= 1.0)
-            .unwrap_or(desired);
-        let candidates = scene.immersive_candidates((from + desired) * 0.5, from.distance(desired) * 0.5 + radius + 0.4);
-        let sweep = sweep_clearance(from, desired, [right, vertical, forward], radius, |origin, direction, far| {
-            scene.immersive_probe(world, &candidates, origin, direction, far)
-        });
-        // Query the small local volume only; include near-plane corners. These
-        // conservative surface probes are bounded and do not wait on the GPU.
-        let correction = sweep
-            + clearance_correction(desired + sweep, [right, vertical, forward], radius, |origin, direction, far| {
-                scene.immersive_probe(world, &candidates, origin, direction, far)
-            });
-        let previous = self.immersive.correction;
-        let relaxing = correction.length_squared() < previous.length_squared() && correction.dot(previous) >= 0.0;
-        let applied = if relaxing {
-            previous.lerp_monotonic(correction, interpolant(s.immersive.recovery, dt))
-        } else {
-            correction
-        };
-        // A recovery offset itself must still be collision-free.
-        let recheck = clearance_correction(desired + applied, [right, vertical, forward], radius, |origin, direction, far| {
-            scene.immersive_probe(world, &candidates, origin, direction, far)
-        });
-        // Never shorten a sweep's stopping offset: doing so could put the eye
-        // on the far side of a thin wall after a fast frame.
-        self.immersive.correction = applied + recheck;
-        self.position += self.immersive.correction;
-        self.target += self.immersive.correction;
-        self.immersive.collision_eye = Some(self.position);
-    }
-}
-
-fn sweep_clearance(from: Vec3, to: Vec3, axes: [Vec3; 3], radius: f32, mut probe: impl FnMut(Vec3, Vec3, f32) -> Option<f32>) -> Vec3 {
-    let delta = to - from;
-    let length = delta.length();
-    if length < 1e-6 {
-        return Vec3::ZERO;
-    }
-    let direction = delta / length;
-    let mut room = length;
-    // Centre and near-volume corners: the lens can change or rotate while
-    // moving, so include its full bounding cube rather than only its centre.
-    for a in [-1.0, 0.0, 1.0] {
-        for b in [-1.0, 0.0, 1.0] {
-            for c in [-1.0, 0.0, 1.0] {
-                let offset = (axes[0] * a + axes[1] * b + axes[2] * c).normalize_or_zero() * radius;
-                if let Some(hit) = probe(from + offset, direction, length + 0.001) {
-                    room = room.min((hit - 0.001).max(0.0));
-                }
-            }
-        }
-    }
-    direction * (room - length)
-}
-
-fn clearance_correction(eye: Vec3, axes: [Vec3; 3], radius: f32, mut probe: impl FnMut(Vec3, Vec3, f32) -> Option<f32>) -> Vec3 {
-    let mut correction = Vec3::ZERO;
-    for axis in [
-        axes[0],
-        axes[1],
-        axes[2],
-        (axes[0] + axes[1]).normalize_or_zero(),
-        (axes[0] - axes[1]).normalize_or_zero(),
-        (axes[0] + axes[2]).normalize_or_zero(),
-        (axes[0] - axes[2]).normalize_or_zero(),
-        (axes[1] + axes[2]).normalize_or_zero(),
-        (axes[1] - axes[2]).normalize_or_zero(),
-    ] {
-        for sign in [-1.0, 1.0] {
-            let dir = axis * sign;
-            // Cast inward from the outside too: starting just inside a thin
-            // wall must still find its surface, regardless of winding.
-            let origin = eye + correction + dir * radius;
-            if let Some(distance) = probe(origin, -dir, radius * 2.0)
-                && distance < radius
-            {
-                correction -= dir * (distance + 0.001);
-            }
-        }
-    }
-    correction.clamp_length_max(0.35)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seated_head_limits_saturate_without_wrapping_or_accumulating_excess() {
+        let settings = Settings::default();
+        let mut look = SeatedLook {
+            parent: Uuid::nil(),
+            head: Quat::IDENTITY,
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        look.look(100.0, 100.0, &settings);
+        assert_eq!(look.yaw, settings.look_left.to_radians());
+        assert_eq!(look.pitch, settings.look_up.to_radians());
+        look.look(-0.01, -0.01, &settings);
+        assert!((look.yaw - (settings.look_left.to_radians() - 0.01)).abs() < 1e-5);
+        assert!((look.pitch - (settings.look_up.to_radians() - 0.01)).abs() < 1e-5);
+        look.look(-100.0, -100.0, &settings);
+        assert_eq!(look.yaw, -settings.look_right.to_radians());
+        assert_eq!(look.pitch, -settings.look_down.to_radians());
+    }
 
     #[test]
     fn immersive_settings_preserve_old_defaults_and_sanitize_bad_ranges() {
@@ -414,6 +393,14 @@ mod tests {
         assert!(s.turn_stop < s.turn_start);
         let restored: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(restored, s);
+        let saved: Settings =
+            serde_json::from_str(r#"{"enabled":true,"forward":0.08,"collisions":true,"clearance":0.04,"recovery":0.2}"#).unwrap();
+        assert!(saved.enabled);
+        assert_eq!(saved.forward, 0.08);
+        let encoded = serde_json::to_value(saved).unwrap();
+        assert!(encoded.get("collisions").is_none());
+        assert!(encoded.get("clearance").is_none());
+        assert!(encoded.get("recovery").is_none());
     }
 
     #[test]
@@ -442,36 +429,6 @@ mod tests {
             result
         };
         assert!(run(30).abs_diff_eq(run(144), 1e-5));
-    }
-
-    #[test]
-    fn immersive_clearance_pushes_away_from_a_wall_from_both_sides() {
-        for x in [0.98, 1.02] {
-            let eye = Vec3::new(x, 0.0, 0.0);
-            let delta = clearance_correction(eye, [Vec3::X, Vec3::Y, Vec3::Z], 0.05, |from, dir, far| {
-                if dir.x.abs() < 0.5 {
-                    return None;
-                }
-                let t = (1.0 - from.x) / dir.x;
-                (t >= 0.0 && t <= far).then_some(t)
-            });
-            assert!(((eye + delta).x - 1.0).abs() >= 0.049);
-            assert!(delta.length() < 0.04);
-        }
-    }
-
-    #[test]
-    fn immersive_sweep_stops_before_a_thin_wall_between_frames() {
-        let from = Vec3::new(0.8, 0.0, 0.0);
-        let to = Vec3::new(1.2, 0.0, 0.0);
-        let delta = sweep_clearance(from, to, [Vec3::X, Vec3::Y, Vec3::Z], 0.05, |origin, direction, far| {
-            if direction.x.abs() < 0.5 {
-                return None;
-            }
-            let t = (1.0 - origin.x) / direction.x;
-            (t >= 0.0 && t <= far).then_some(t)
-        });
-        assert!((to + delta).x < 0.95);
     }
 
     #[test]

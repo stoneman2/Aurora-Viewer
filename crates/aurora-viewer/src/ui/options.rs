@@ -38,6 +38,7 @@ pub const WINDOW: &str = "preferences";
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Capture {
     Binding(crate::keybinds::Action, usize),
+    FirstPerson(usize),
 }
 
 /// A part of the Sound and voice page another window opens it on (the
@@ -683,7 +684,7 @@ impl OptionsUi {
             return Some(None);
         }
         if Input::is_modifier(code) {
-            if matches!(capture, Capture::Binding(Action::HudDrag, _)) {
+            if matches!(capture, Capture::Binding(Action::HudDrag, _) | Capture::FirstPerson(_)) {
                 if pressed {
                     self.capture_modifier = Some(code);
                 } else if self.capture_modifier == Some(code) {

@@ -156,22 +156,41 @@ impl Interface {
     /// setKeyboardFocus(NULL)), so the movement keys move the avatar instead
     /// of typing (#2897). The change is returned, for the caller's own
     /// keyboard requests.
+    #[cfg(test)]
     pub fn follow_mouselook(&mut self, ctx: &egui::Context, mouselook: bool, keep_interface: bool) -> Option<bool> {
-        if mouselook == self.mouselook {
+        self.follow_mouselook_policy(ctx, mouselook, keep_interface, false)
+    }
+
+    pub fn follow_mouselook_policy(
+        &mut self,
+        ctx: &egui::Context,
+        mouselook: bool,
+        keep_interface: bool,
+        keep_menus: bool,
+    ) -> Option<bool> {
+        let changed = mouselook != self.mouselook;
+        let hide = mouselook && !keep_interface;
+        if !changed && hide == self.mouselook_pushed {
             return None;
         }
         self.mouselook = mouselook;
         if mouselook {
-            egui::Popup::close_all(ctx);
-            if !keep_interface {
+            if changed && !keep_menus {
+                egui::Popup::close_all(ctx);
+            }
+            if hide {
                 self.mouselook_pushed = true;
                 super::widgets::hide_windows(ctx, true, self.hide_keep());
+            } else if std::mem::take(&mut self.mouselook_pushed) {
+                super::widgets::hide_windows(ctx, self.hidden, self.hide_keep());
             }
         } else if std::mem::take(&mut self.mouselook_pushed) {
             super::widgets::hide_windows(ctx, self.hidden, self.hide_keep());
         }
-        ctx.memory_mut(|m| m.stop_text_input());
-        Some(mouselook)
+        if changed {
+            ctx.memory_mut(|m| m.stop_text_input());
+        }
+        changed.then_some(mouselook)
     }
 
     /// The bars this frame draws. In mouselook, Firestorm's: none, the chat
@@ -770,6 +789,21 @@ mod tests {
         assert_eq!(ctx.memory(|m| m.focused()), None);
         assert_eq!(mouselook_frame(&ctx), (true, true, true));
         ui.follow_mouselook(&ctx, false, true);
+        assert_eq!(mouselook_frame(&ctx), (true, true, true));
+    }
+
+    #[test]
+    fn fp_interaction_window_policy_can_change_without_leaving_mouselook() {
+        let ctx = egui::Context::default();
+        let mut state = Interface::default();
+        mouselook_frame(&ctx);
+        state.follow_mouselook_policy(&ctx, true, false, false);
+        assert_eq!(mouselook_frame(&ctx), (false, false, true));
+        state.follow_mouselook_policy(&ctx, true, true, true);
+        assert_eq!(mouselook_frame(&ctx), (true, true, true));
+        state.follow_mouselook_policy(&ctx, true, false, false);
+        assert_eq!(mouselook_frame(&ctx), (false, false, true));
+        state.follow_mouselook_policy(&ctx, false, false, false);
         assert_eq!(mouselook_frame(&ctx), (true, true, true));
     }
 

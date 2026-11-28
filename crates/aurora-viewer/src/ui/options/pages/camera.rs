@@ -230,10 +230,11 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 );
             });
         }
-        _ => {
+        2 => {
             mouselook(cx);
             crosshair(cx);
         }
+        _ => super::first_person::page(cx),
     }
     // the rest of the camera's settings (written by its shortcuts, its
     // windows): the page's reset puts them back too, as "Reset camera" did
@@ -381,15 +382,16 @@ fn immersive(cx: &mut Cx) {
         );
         cx.slider(tr!("fp-turn-speed"), "", &field!(camera.immersive.turn_speed), 10.0..=720.0, "°/s");
         cx.toggle(tr!("fp-hold"), tr!("fp-hold-tip"), &field!(camera.immersive.hold_body));
-        cx.toggle(tr!("fp-seated"), tr!("fp-seated-tip"), &field!(camera.immersive.seated_limits));
+        cx.toggle(tr!("fp-seated"), tr!("fp-seated-head-tip"), &field!(camera.immersive.seated_limits));
         cx.slider(tr!("fp-look-left"), "", &field!(camera.immersive.look_left), 0.0..=170.0, "°");
         cx.slider(tr!("fp-look-right"), "", &field!(camera.immersive.look_right), 0.0..=170.0, "°");
         cx.slider(tr!("fp-look-up"), "", &field!(camera.immersive.look_up), 0.0..=89.0, "°");
         cx.slider(tr!("fp-look-down"), "", &field!(camera.immersive.look_down), 0.0..=89.0, "°");
-        cx.toggle(tr!("fp-horizon"), tr!("fp-horizon-tip"), &field!(camera.immersive.level_horizon));
-        cx.toggle(tr!("fp-collision"), tr!("fp-collision-tip"), &field!(camera.immersive.collisions));
-        cx.slider(tr!("fp-clearance"), "", &field!(camera.immersive.clearance), 0.005..=0.1, " m");
-        cx.slider(tr!("fp-recovery"), "", &field!(camera.immersive.recovery), 0.0..=1.0, " s");
+        cx.toggle(
+            tr!("fp-horizon-standing"),
+            tr!("fp-horizon-standing-tip"),
+            &field!(camera.immersive.level_horizon),
+        );
         cx.slider(
             tr!("fp-near"),
             tr!("fp-near-tip"),

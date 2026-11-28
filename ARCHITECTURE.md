@@ -1,5 +1,16 @@
 # Aurora Viewer architecture
 
+`camera/interaction.rs` owns independent desktop First Person Interaction
+preferences and the transient freelook/lens state. `app/first_person.rs` routes
+mode-local keys ahead of global shortcuts, gives text input and cursor use
+priority, and runs tap/hold interaction through the existing GPU-aware click
+and contextual menu tools. Freelook preserves agent heading and the drawn body;
+release folds only the look offset into ordinary aim. `ui/interface.rs` receives
+separate window/menu visibility policy; notifications retain their native rules
+and use a screen anchor when the bars are absent. Preferences has a separate
+Camera tab (`ui/options/pages/first_person.rs`); no script dialog replacement or
+additional dialog queue is introduced.
+
 `ui/toolbar/native_context.rs` scopes native toolbar widgets while their context
 menus render. The shared menu popup appends one final Customize interface entry
 inside that scope; ordinary world/window menus do not acquire it. A queued target
@@ -1273,14 +1284,18 @@ only a primary title drag released there uses the existing reattachment path.
 Detached entries leave both chat lists; closing nearby chat or Contacts restores
 its pinned tab without opening the container.
 
-The optional desktop comfort controller in `camera/immersive.rs` leaves mouse
-aim independent of animated eye translation. Its avatar-local filter resets on
-seat/appearance changes and large root steps. `app.rs` updates the drawn body's
-independent turn before posing, finalizes the eye after posing, and applies local
-surface clearance before the renderer and AgentUpdate consume the view. The mode
-has its own vertical lens and near plane, restored on exit, and does not affect
-headset tracking. `scene/camera_collision.rs` is an incremental spatial hash fed
-by `PickIndex::set`; one local candidate set serves all bounded clearance probes.
+The optional desktop comfort controller in `camera/immersive.rs` leaves standing
+mouse aim independent of animated eye translation. Its avatar-local filter resets
+on seat/appearance changes and large root steps. In seated immersive mode,
+`Scene::head_orientation` and the eye midpoint come from the same evaluated pose;
+the full head frame centres the mouse offsets and look limits, retaining roll
+and tilt even with the standing level-horizon preference on. The own seated
+animation controller omits camera-driven head look and uses lowest-priority rest
+states beneath authored animations to prevent feedback or a retained old turn.
+Camera-decoupled vehicles retain their native frame. `app.rs` finalizes the view
+after posing before the renderer and AgentUpdate consume it. There is no
+immersive wall-clearance solver. The mode has its own vertical lens and near
+plane, restored on exit, and does not affect headset tracking.
 Worn-item visibility overrides are local inventory identities in the camera
 settings; main-view culling and picking share the result, while shadow and
 reflection geometry remains intact. Neck clearance moves the eye forward while

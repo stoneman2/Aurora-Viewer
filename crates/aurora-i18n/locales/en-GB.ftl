@@ -851,4 +851,4 @@ notecard-lsl-demo =
     { "    }" }
     { "}" }
     ```
-fp-seated-tip = Limit looking relative to your seated body. Existing camera-decoupled vehicle behaviour is respected.
+fp-seated-head-tip = Limit looking around the animated head's direction while seated. The view follows its tilt and roll. Existing camera-decoupled vehicle behaviour is respected.

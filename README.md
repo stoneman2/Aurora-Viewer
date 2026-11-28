@@ -264,16 +264,24 @@ are planned or in progress: they are not in the viewer yet.
   personal previews and parcel or region environment settings.
 - **Smoother avatars**: movement of the people around you extrapolated and
   smoothed between two server updates.
-- **Mouselook that plays right**: hold the right button to zoom, and
-  scripted weapons and HUDs hear your clicks — even a scripted attachment
+- **Mouselook that plays right**: hold the right button to zoom.
+  optionally enable Preferences › Camera › First Person Interaction for
+  existing windows/menus/notifications in mouselook, remembered Alt cursor,
+  tap-use/hold contextual dial, bounded hold freelook, smooth lens zoom and
+  editable keyboard overrides. It is independent of Immersive First Person
+  and leaves third-person bindings unchanged.
+  Scripted weapons and HUDs hear your clicks — even a scripted attachment
   worn under a mesh body. Hold Alt to free the cursor and click a window or a
   HUD. Pick your crosshair: a dot, a cross, a circle, the Legacy corners or
   your own picture, with its size and colour.
   Preferences › Camera › Mouselook also offers an optional immersive desktop
   mode: steady animated eyes, independent body turning, seated look limits,
-  wall clearance, a separate vertical FOV and near clip, and local attachment
+  a separate vertical FOV and near clip, and local attachment
   visibility. Eye and neck offsets adapt it to your outfit; arbitrary open
-  meshes may still need calibration. Headset tracking is unchanged.
+  mesh necks remain open. While seated, the camera and look limits follow the
+  animated head's forward direction, tilt and roll. M enters and leaves first
+  person; no additional exit override is needed.
+  Headset tracking is unchanged.
 - **Little comforts**: walk backward without turning around, log back in
   still flying, Quickjump to jump and land without the animation delay,
   animations that pause while you edit an attachment, and Help › Grid status

@@ -59,9 +59,21 @@ pub(super) enum Click {
     World,
     /// Right click: the menu of what is under the cursor.
     Menu,
+    FirstPerson {
+        menu: bool,
+        generation: u64,
+    },
     /// Left press in mouselook that no script took: touch at the crosshair,
     /// or under the cursor Alt freed (app/script_clicks.rs).
-    Gun { at_cursor: bool },
+    Gun {
+        at_cursor: bool,
+    },
+}
+
+impl Click {
+    fn menu(self) -> bool {
+        matches!(self, Self::Menu | Self::FirstPerson { menu: true, .. })
+    }
 }
 
 /// State of the pointer at button-up, before a pending GPU pick can delay it.
@@ -358,6 +370,13 @@ impl App {
     }
 
     fn mouse_button(&mut self, button: MouseButton, pressed: bool, over_ui: bool) {
+        if self.first_person.dial && button == MouseButton::Left && pressed && !over_ui {
+            self.fp_close_dial();
+            return;
+        }
+        if button == MouseButton::Left && pressed && !over_ui && self.fp_world_focus_click() {
+            return;
+        }
         match button {
             MouseButton::Right => self.on_right_button(pressed, over_ui),
             MouseButton::Left if pressed && self.mouse_mode == MouseMode::Steer && self.steer_by_right => {
@@ -436,6 +455,7 @@ impl App {
             }
             Click::World => self.world_press(),
             Click::Menu => self.world_menu(),
+            Click::FirstPerson { menu, generation } => self.fp_use_pick(menu, generation),
             Click::Gun { at_cursor } => self.gun_press(at_cursor),
         }
         self.clicks.running = None;
@@ -522,7 +542,7 @@ impl App {
             !self.build.open && matches!(click, Click::Press | Click::World) && ray.is_some_and(|r| self.scene.may_pick_ignored(r));
         // The comparison diagnostic still measures the main view's depth.
         let depth_ticket = (!through_ignored || check.is_some()).then(|| g.renderer.request_pick(x, y));
-        let mode = match (click == Click::Menu, camera) {
+        let mode = match (click.menu(), camera) {
             (false, _) if through_ignored => aurora_render::DrawnMode::WorldPress { camera },
             (true, true) => aurora_render::DrawnMode::Visible,
             (true, false) => aurora_render::DrawnMode::Interaction,
@@ -925,35 +945,34 @@ impl App {
         let now = Instant::now();
         let build = self.build.open;
         let tools = build && !self.alt && !self.object_view && matches!(click, Click::Press | Click::Build);
-        let selection_pick = if click == Click::Menu {
+        let selection_pick = if click.menu() {
             Scene::selection_pick
         } else {
             Scene::left_selection_pick
         };
-        let (point, idx) =
-            if click == Click::Menu || tools && matches!(self.build.tool, crate::build::Tool::Edit | crate::build::Tool::Grab) {
-                selection_pick(
-                    &self.scene,
-                    &self.world,
-                    ray,
-                    depth,
-                    build,
-                    self.settings.build.select_probes,
-                    self.settings.draw_distance,
-                )
-            } else if tools {
-                (depth, depth.and_then(|p| self.scene.pick_at(&self.world, p, now)))
+        let (point, idx) = if click.menu() || tools && matches!(self.build.tool, crate::build::Tool::Edit | crate::build::Tool::Grab) {
+            selection_pick(
+                &self.scene,
+                &self.world,
+                ray,
+                depth,
+                build,
+                self.settings.build.select_probes,
+                self.settings.draw_distance,
+            )
+        } else if tools {
+            (depth, depth.and_then(|p| self.scene.pick_at(&self.world, p, now)))
+        } else {
+            let point = self.scene.action_point(&self.world, ray, depth, build, self.settings.draw_distance);
+            let idx = if self.alt || self.object_view {
+                point.and_then(|p| self.scene.interaction_at(&self.world, p, now, build))
             } else {
-                let point = self.scene.action_point(&self.world, ray, depth, build, self.settings.draw_distance);
-                let idx = if self.alt || self.object_view {
-                    point.and_then(|p| self.scene.interaction_at(&self.world, p, now, build))
-                } else {
-                    point
-                        .zip(ray)
-                        .and_then(|(p, r)| self.scene.left_interaction_at_ray(&self.world, p, r, true))
-                };
-                (point, idx)
+                point
+                    .zip(ray)
+                    .and_then(|(p, r)| self.scene.left_interaction_at_ray(&self.world, p, r, true))
             };
+            (point, idx)
+        };
         (point, idx.and_then(|i| self.world.objects.get(i)).map(|o| o.key.local_id))
     }
 

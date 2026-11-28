@@ -66,6 +66,7 @@ mod cursor_hold;
 mod derender;
 mod describe;
 mod dev_toolbox;
+mod first_person;
 mod folders;
 mod hover_pick;
 mod legacy_lists;
@@ -615,6 +616,7 @@ pub struct App {
     cursor_hold: cursor_hold::CursorHold,
     /// Alt held in mouselook: the cursor given back, the view still.
     alt_cursor: cursor_hold::AltCursor,
+    first_person: first_person::FirstPerson,
     /// The pointer hidden while a text field takes typing (#3211).
     typing_pointer: typing_pointer::TypingPointer,
     numeric_drag: ui::numeric_drag::NumericDrag,
@@ -2098,6 +2100,7 @@ impl App {
             sent_fov: crate::camera::DEFAULT_FOV,
             cursor_hold: Default::default(),
             alt_cursor: Default::default(),
+            first_person: Default::default(),
             typing_pointer: Default::default(),
             numeric_drag: Default::default(),
             text_menu: Default::default(),
@@ -5198,7 +5201,7 @@ impl App {
         let s = self.settings.mouse_sensitivity;
         if self.camera.mouselook() {
             // Alt held: the grab tool has the free cursor, the view stays
-            if !self.alt_cursor.free() {
+            if !self.alt_cursor.free() && !self.first_person.dial {
                 self.camera.look(dx, dy, s, &mut self.world.agent);
             }
         } else if self.mouse_mode == MouseMode::Orbit {
@@ -5246,6 +5249,9 @@ impl App {
     /// AURORA_DEMO_CAMERA: scripted camera input (camera/demo.rs).
     fn demo_camera_steps(&mut self, spec: &str) {
         use crate::camera::demo::Step;
+        if spec.starts_with("interaction") {
+            self.settings.camera.interaction.demo_enabled = true;
+        }
         if spec.starts_with("immersive") && self.frame_count == 500 {
             for event in crate::demo::first_person_visibility_events() {
                 self.world.apply(event);
@@ -8358,7 +8364,21 @@ impl App {
         // Recording Command stores it as Control, as the Legacy Viewer does
         // for a key. A mouse button keeps the physical Control key.
         let mods = self.binding_mods(matches!(input, Some(Input::Mouse(_))));
-        let Some(ui::options::Capture::Binding(action, slot)) = self.options_ui.take_capture() else {
+        let Some(capture) = self.options_ui.take_capture() else {
+            return;
+        };
+        if let ui::options::Capture::FirstPerson(slot) = capture {
+            if let Some(input) = input {
+                self.settings
+                    .camera
+                    .interaction
+                    .assign(slot, Some(first_person::key_binding(input, mods)));
+                self.fp_cancel();
+                self.settings.save();
+            }
+            return;
+        }
+        let ui::options::Capture::Binding(action, slot) = capture else {
             return;
         };
         // the chat fields' shortcuts are read from their key events: a
@@ -9044,18 +9064,25 @@ impl App {
     /// Up): held, it zooms; Alt + right click goes on to the context menu
     /// only with FSEnableRightclickMenuInMouselook. True when it is handled.
     fn mouselook_right_button(&mut self, pressed: bool, over_ui: bool) -> bool {
+        if !pressed && self.camera.interaction_zoom_button(false, &self.settings.camera) {
+            return true;
+        }
         if pressed {
             if !self.camera.mouselook() || over_ui || !self.in_world() {
                 return false;
             }
-            if !self.alt {
+            if !self.alt && !(self.fp_active() && self.alt_cursor.free()) {
+                if self.camera.interaction_zoom_button(true, &self.settings.camera) {
+                    return true;
+                }
                 let aspect = self.view_aspect();
                 self.camera.press_mouselook_zoom(&self.settings.camera, aspect);
                 return true;
             }
-            return !self.settings.camera.mouselook_alt_right_menu;
+            return !self.settings.camera.mouselook_alt_right_menu && !self.fp_active();
         }
-        let handled = self.end_mouselook_zoom() || (self.camera.mouselook() && !self.settings.camera.mouselook_alt_right_menu);
+        let handled =
+            self.end_mouselook_zoom() || (self.camera.mouselook() && !self.settings.camera.mouselook_alt_right_menu && !self.fp_active());
         if handled {
             // a press from before mouselook ends here too, with no menu
             self.right_drag = false;
@@ -9086,6 +9113,9 @@ impl App {
             return;
         }
         let aspect = self.view_aspect();
+        if self.camera.interaction_wheel(clicks, &self.settings.camera, aspect) {
+            return;
+        }
         if self.camera.scroll_mouselook_zoom(clicks, aspect) {
             return;
         }
@@ -9748,7 +9778,10 @@ impl App {
         // The headset owns keyboard movement; desktop focus can remain on chat
         // or a popup after sitting, but must not swallow VR vehicle controls.
         let typing = self.vr_camera.is_none() && (typing || web_or_popup);
-        let (kb, m) = (&self.settings.keybinds, self.mods());
+        let (kb, mut m) = (&self.settings.keybinds, self.mods());
+        if self.fp_crouch_modifier() {
+            m.ctrl = false;
+        }
         // typing in the chat bar, only the keys it hands to the avatar move
         // it (crate::keybinds::chat_bar_moves)
         let chat_moves = typing && !web_or_popup && self.chat_bar_moves_avatar();
@@ -9795,6 +9828,7 @@ impl App {
             // binds stop_moving in first and third person, not when seated
             // (app_settings/key_bindings.xml).
             i.stop = k(Action::StopMoving) && !self.world.agent.is_sitting();
+            self.fp_movement(&mut i);
         }
         // Route only the keyboard. Controls, the joystick and mouse steering
         // still send their own movement, even when they share a held direction.
@@ -11771,6 +11805,7 @@ impl App {
         };
 
         // ---- agent / camera
+        self.fp_tick();
         let typing = self.egui_ctx.egui_wants_keyboard_input();
         let vr_body_yaw = self.world.agent.yaw;
         if self.vr_camera.is_some() && !self.world.agent.is_sitting() {
@@ -11884,7 +11919,10 @@ impl App {
             self.follow_awaited_zoom();
             let poser_auto_moves = !self.settings.camera.keeps_still(self.ik_editor.posing());
             let mut camera_settings = self.settings.camera.while_posing(self.ik_editor.posing());
-            if self.demo && std::env::var("AURORA_DEMO_CAMERA").is_ok_and(|s| s.starts_with("immersive")) {
+            if self.demo
+                && std::env::var("AURORA_DEMO_CAMERA")
+                    .is_ok_and(|s| s.starts_with("immersive") || matches!(s.as_str(), "sit-ml-head" | "sit-ml-reclined-head"))
+            {
                 camera_settings.immersive.enabled = true;
             }
             self.camera.prepare_immersive(&mut self.world, &camera_settings);
@@ -11906,6 +11944,7 @@ impl App {
                 },
                 eye_offset: None,
                 rest_eye_offset: None,
+                head_orientation: None,
                 follow_joint_offset: None,
                 head_offset: self.scene.head_offset(&self.world, &self.world.agent_id),
                 draw_distance: self.settings.draw_distance,
@@ -11945,7 +11984,10 @@ impl App {
             // (Body::update turns a little even without time: held apart)
             if !frozen {
                 let immersive = self.camera.immersive_active(&camera_settings);
-                let own_body = immersive.then(|| self.world.bodies.get(&self.world.agent_id).copied()).flatten();
+                let freelook = self.camera.interaction_freelook();
+                let own_body = (immersive || freelook)
+                    .then(|| self.world.bodies.get(&self.world.agent_id).copied())
+                    .flatten();
                 self.world.agent.body_turn = self.world.update_bodies(
                     world_now(),
                     dt,
@@ -11968,7 +12010,18 @@ impl App {
                     if let Some(saved) = own_body {
                         *body = saved;
                     }
-                    body.update_immersive(forward, velocity, &camera_settings.immersive, self.camera.immersive_hold_body(), dt);
+                    body.update_immersive(
+                        forward,
+                        velocity,
+                        &camera_settings.immersive,
+                        self.camera.immersive_hold_body() || freelook,
+                        dt,
+                    );
+                    self.world.agent.body_turn = 0;
+                } else if freelook {
+                    if let Some(body) = own_body {
+                        self.world.bodies.insert(self.world.agent_id, body);
+                    }
                     self.world.agent.body_turn = 0;
                 }
             }
@@ -12564,6 +12617,7 @@ impl App {
                 let camera_settings = late_camera_settings.unwrap_or_else(|| self.settings.camera.clone());
                 frame.eye_offset = self.scene.eyes_offset(&self.world, &self.world.agent_id);
                 frame.rest_eye_offset = self.scene.rest_eyes_offset(&self.world, &self.world.agent_id);
+                frame.head_orientation = self.scene.head_orientation(&self.world.agent_id);
                 frame.follow_joint_offset = camera_settings
                     .third_person_follow_joint
                     .and_then(|joint| self.scene.joint_offset(&self.world, &self.world.agent_id, joint.rig_name()));
@@ -12580,8 +12634,6 @@ impl App {
                     self.camera.update(&mut self.world, &camera_settings, &frame);
                     self.director_aim();
                 }
-                self.camera
-                    .collide_immersive(&self.world, &self.scene, &camera_settings, frame.aspect, dt);
                 if let Some(controls) = late_controls {
                     // AgentUpdate must describe the displayed eye and aim,
                     // keeping the movement, script and RLVa flags prepared above.
@@ -14088,6 +14140,7 @@ impl App {
             }
         }
         self.look_hover = None;
+        self.first_person.hint = None;
         self.hover_tips.avatar = None;
         let tips_on = self.hover_tips_on();
         if matches!(self.screen, Screen::World)
@@ -14096,34 +14149,52 @@ impl App {
             && !self.ctrl
             && !self.shift
             && self.mouse_mode == MouseMode::None
-            && !self.camera.mouselook()
+            && (!self.camera.mouselook() || (self.fp_active() && self.settings.camera.interaction.hint && !self.alt_cursor.free()))
             && self.media_cursor.is_none()
             && !ctx.is_pointer_over_egui()
             && !ctx.egui_wants_pointer_input()
         {
-            let hud = self.scene.hover_hud(&self.world, self.cursor_pos);
+            let fp_hint = self.fp_active() && self.settings.camera.interaction.hint && !self.alt_cursor.free();
+            let hint_cursor = if fp_hint {
+                let (w, h) = gfx.renderer.size();
+                (w as f32 * 0.5, h as f32 * 0.5)
+            } else {
+                self.cursor_pos
+            };
+            let hud = if fp_hint {
+                None
+            } else {
+                self.scene.hover_hud(&self.world, self.cursor_pos)
+            };
             if hud.is_some() {
                 self.hover_drawn.cancel(&mut gfx.renderer);
             }
             let hovered = hud.or_else(|| {
                 // Preserve the world hover cache (scene/hover.rs).
-                let ray = gfx.renderer.cursor_ray(self.cursor_pos.0, self.cursor_pos.1);
-                let depth = gfx.renderer.hover_pick(self.cursor_pos.0, self.cursor_pos.1);
+                let ray = gfx.renderer.cursor_ray(hint_cursor.0, hint_cursor.1);
+                let depth = gfx.renderer.hover_pick(hint_cursor.0, hint_cursor.1);
                 let (point, idx) = self.hover_drawn.pick(
                     &mut gfx.renderer,
                     &mut self.scene,
                     &self.world,
-                    self.cursor_pos,
+                    hint_cursor,
                     ray,
                     depth,
-                    self.settings.draw_distance,
+                    if fp_hint {
+                        self.settings.camera.interaction.reach
+                    } else {
+                        self.settings.draw_distance
+                    },
                     self.clicks.waiting(),
                 );
                 // the same pick gives the look-at its point
                 self.look_hover = point.map(|p| (idx, p));
                 // the hover tips name the avatars the search leaves out,
                 // in front of what it found
-                if tips_on && let Some(ray) = ray {
+                if tips_on
+                    && !fp_hint
+                    && let Some(ray) = ray
+                {
                     let far = point.map_or(self.settings.draw_distance, |p| (p - ray.0).length() + 0.05);
                     self.hover_tips.avatar = self.scene.avatar_on_ray(&self.world, ray, far);
                 }
@@ -14159,8 +14230,23 @@ impl App {
                 }
                 // less what RLVa refuses, measured at the hovered point
                 let point = self.look_hover.map(|(_, p)| p);
-                let ray = gfx.renderer.cursor_ray(self.cursor_pos.0, self.cursor_pos.1);
+                let ray = gfx.renderer.cursor_ray(hint_cursor.0, hint_cursor.1);
                 if let Some(action) = self.hover_cursor_action(idx, point, ray) {
+                    if fp_hint && point.is_some_and(|p| p.distance(self.camera.position) <= self.settings.camera.interaction.reach) {
+                        self.first_person.hint = Some(
+                            match action {
+                                crate::interaction::Action::Touch | crate::interaction::Action::Grab => aurora_i18n::tr!("fpi-touch"),
+                                crate::interaction::Action::Sit => aurora_i18n::tr!("fpi-sit"),
+                                crate::interaction::Action::Buy => aurora_i18n::tr!("common-buy"),
+                                crate::interaction::Action::Pay => aurora_i18n::tr!("common-pay"),
+                                crate::interaction::Action::Play => aurora_i18n::tr!("common-play"),
+                                crate::interaction::Action::Zoom => aurora_i18n::tr!("common-zoom"),
+                                crate::interaction::Action::Disabled => "",
+                                _ => aurora_i18n::tr!("common-open"),
+                            }
+                            .to_owned(),
+                        );
+                    }
                     if self.demo && self.frame_count == 722 && std::env::var_os("AURORA_DEMO_ACTIONS").is_some() {
                         log::info!("demo action hover: {action:?}, prim={}", target.clicked.local_id);
                     }
@@ -19042,7 +19128,16 @@ impl App {
         let mouselook = matches!(self.screen, Screen::World) && self.camera.mouselook();
         if self
             .interface
-            .follow_mouselook(&ctx, mouselook, self.settings.camera.show_interface_in_mouselook)
+            .follow_mouselook_policy(
+                &ctx,
+                mouselook,
+                if self.fp_active() {
+                    self.settings.camera.interaction.windows
+                } else {
+                    self.settings.camera.show_interface_in_mouselook
+                },
+                self.fp_active() && self.settings.camera.interaction.menus,
+            )
             .is_some()
         {
             self.chat_ui.let_keyboard_go();
@@ -19785,7 +19880,7 @@ impl App {
                 let mut chrome = self.interface.bars(&ui::interface::Frame {
                     classic: classic_bars,
                     mouselook: self.camera.mouselook(),
-                    show_in_mouselook: self.settings.camera.show_interface_in_mouselook,
+                    show_in_mouselook: self.fp_keep_bars(),
                     chat_active: self.chat_ui.in_use(),
                     // AURORA_DEMO_BARS=peek: the pointer at the top edge
                     pointer: if demo_hidden == Some(true) {
@@ -19967,6 +20062,7 @@ impl App {
                     demo_toolbar = Some(t);
                 }
                 let synthetic_toolbar = demo_toolbar.is_some();
+                let fp_bars = self.fp_keep_bars();
                 let toolbar_settings = match demo_toolbar.as_mut() {
                     Some(t) => t,
                     None => self.settings.toolbar.get_or_insert_default(),
@@ -20090,7 +20186,7 @@ impl App {
                     &ui::interface::Frame {
                         classic: classic_bars,
                         mouselook: self.camera.mouselook(),
-                        show_in_mouselook: self.settings.camera.show_interface_in_mouselook,
+                        show_in_mouselook: fp_bars,
                         chat_active: false,
                         // AURORA_DEMO_BARS=peekleft: the pointer at the left edge
                         pointer: if self.demo && ui::bars::demo::get().peek_left {
@@ -21374,7 +21470,9 @@ impl App {
                 let facts = self.context_facts();
                 let had_menu = self.context_menu.is_some();
                 // Capture-only style override; leave the saved preference intact.
-                let use_pie = if self.demo {
+                let use_pie = if self.first_person.dial {
+                    true
+                } else if self.demo {
                     match std::env::var("AURORA_DEMO_PIE").as_deref() {
                         Ok("1") => true,
                         Ok("0") => false,
@@ -21572,7 +21670,16 @@ impl App {
                 // styles (#491)
                 let aurora = self.notifications_aurora();
                 let dnd = self.world.status.dnd;
-                let toasts_hidden = self.camera.mouselook() || self.photo_full_frame();
+                self.fp_ui(&ctx, &p);
+                let toasts_hidden = (self.camera.mouselook() && !(self.fp_active() && self.settings.camera.interaction.notifications))
+                    || self.photo_full_frame();
+                if self.fp_active()
+                    && self.settings.camera.interaction.notifications
+                    && (self.notif_ui.bell.is_none() || !self.fp_keep_bars())
+                {
+                    let top_right = ctx.content_rect().right_top() + egui::vec2(-12.0, 12.0);
+                    self.notif_ui.bell = Some(egui::Rect::from_min_size(top_right - egui::vec2(22.0, 0.0), egui::vec2(22.0, 20.0)));
+                }
                 self.world.notifications.aurora = aurora;
                 // #465: a friendship offer in the middle of the screen, before
                 // the toasts it replaces (AURORA_DEMO_FRIEND_PROMPT: on for the run)
@@ -23126,7 +23233,14 @@ impl ApplicationHandler for App {
             }
             self.scene.anims.insert(
                 crate::demo::SEAT_ANIM,
-                Arc::new(crate::scene::anim::BoundAnim::bind(crate::demo::seat_animation(), &rig)),
+                Arc::new(crate::scene::anim::BoundAnim::bind(
+                    if std::env::var("AURORA_DEMO_CAMERA").is_ok_and(|s| matches!(s.as_str(), "sit-ml-head" | "sit-ml-reclined-head")) {
+                        crate::demo::seated_head_animation()
+                    } else {
+                        crate::demo::seat_animation()
+                    },
+                    &rig,
+                )),
             );
             self.scene.anims.insert(
                 crate::world::radar::ANIM_AGENT_TYPE,
@@ -26331,6 +26445,12 @@ impl ApplicationHandler for App {
             self.apply_fullscreen_setting();
             return;
         }
+        if let WindowEvent::KeyboardInput { event: key, .. } = &event
+            && let PhysicalKey::Code(code) = key.physical_key
+            && self.fp_key(Input::key(code), key.state == ElementState::Pressed, key.repeat, key_mods)
+        {
+            return;
+        }
         let Some(g) = self.gfx.as_mut() else {
             return;
         };
@@ -26423,6 +26543,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(false) => {
+                self.fp_cancel();
                 self.super_held = false;
                 self.ime_preedit = false;
                 self.options_ui.cancel_joystick_capture();
