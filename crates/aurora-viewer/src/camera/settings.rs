@@ -22,6 +22,7 @@ impl CameraSettings {
             s.reset_on_movement = false;
             s.third_person_follow_joint = None;
             s.mouselook_follow_eyes = false;
+            s.immersive.enabled = false;
         }
         s
     }
@@ -459,6 +460,7 @@ pub struct CameraSettings {
     pub show_avatar_in_mouselook: bool,
     /// Optional animated eye position; mouse aim never follows head rotation.
     pub mouselook_follow_eyes: bool,
+    pub immersive: super::immersive::Settings,
     /// Move the third-person avatar camera and focus with this animated joint.
     pub third_person_follow_joint: Option<CameraFollowJoint>,
     /// Strength of the selected joint's translation, in percent (100 = full).
@@ -562,6 +564,7 @@ impl Default for CameraSettings {
             enable_mouselook: true,
             show_avatar_in_mouselook: false,
             mouselook_follow_eyes: false,
+            immersive: super::immersive::Settings::default(),
             third_person_follow_joint: None,
             third_person_follow_intensity: 100,
             wheel_exits_mouselook: true,
@@ -714,6 +717,7 @@ impl CameraSettings {
         self.smoothing = fix(self.smoothing, *SMOOTHING_RANGE.start(), *SMOOTHING_RANGE.end(), d.smoothing);
         self.dynamic_strength = fix(self.dynamic_strength, 0.0, 30.0, d.dynamic_strength);
         self.mouselook_iff_range = fix(self.mouselook_iff_range, 0.0, 500.0, d.mouselook_iff_range);
+        self.immersive.sanitize();
         self
     }
 }

@@ -269,6 +269,11 @@ are planned or in progress: they are not in the viewer yet.
   worn under a mesh body. Hold Alt to free the cursor and click a window or a
   HUD. Pick your crosshair: a dot, a cross, a circle, the Legacy corners or
   your own picture, with its size and colour.
+  Preferences › Camera › Mouselook also offers an optional immersive desktop
+  mode: steady animated eyes, independent body turning, seated look limits,
+  wall clearance, a separate vertical FOV and near clip, and local attachment
+  visibility. Eye and neck offsets adapt it to your outfit; arbitrary open
+  meshes may still need calibration. Headset tracking is unchanged.
 - **Little comforts**: walk backward without turning around, log back in
   still flying, Quickjump to jump and land without the animation delay,
   animations that pause while you edit an attachment, and Help › Grid status

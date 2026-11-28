@@ -5246,6 +5246,11 @@ impl App {
     /// AURORA_DEMO_CAMERA: scripted camera input (camera/demo.rs).
     fn demo_camera_steps(&mut self, spec: &str) {
         use crate::camera::demo::Step;
+        if spec.starts_with("immersive") && self.frame_count == 500 {
+            for event in crate::demo::first_person_visibility_events() {
+                self.world.apply(event);
+            }
+        }
         let demo_joint = match spec {
             "head-follow" => Some(crate::camera::CameraFollowJoint::Head),
             "pelvis-follow" => Some(crate::camera::CameraFollowJoint::Pelvis),
@@ -11877,7 +11882,13 @@ impl App {
             }
             self.follow_awaited_zoom();
             let poser_auto_moves = !self.settings.camera.keeps_still(self.ik_editor.posing());
-            let camera_settings = self.settings.camera.while_posing(self.ik_editor.posing());
+            let mut camera_settings = self.settings.camera.while_posing(self.ik_editor.posing());
+            if self.demo && std::env::var("AURORA_DEMO_CAMERA").is_ok_and(|s| s.starts_with("immersive")) {
+                camera_settings.immersive.enabled = true;
+            }
+            self.camera.prepare_immersive(&mut self.world, &camera_settings);
+            self.scene
+                .set_immersive_visibility(self.camera.immersive_active(&camera_settings).then_some(&camera_settings.immersive));
             let frame = crate::camera::FrameInput {
                 dt,
                 aspect: self.camera_aspect(),
@@ -11893,6 +11904,7 @@ impl App {
                     Some(false)
                 },
                 eye_offset: None,
+                rest_eye_offset: None,
                 follow_joint_offset: None,
                 head_offset: self.scene.head_offset(&self.world, &self.world.agent_id),
                 draw_distance: self.settings.draw_distance,
@@ -11931,6 +11943,8 @@ impl App {
             let step_back = self.settings.walk_backwards_without_turning;
             // (Body::update turns a little even without time: held apart)
             if !frozen {
+                let immersive = self.camera.immersive_active(&camera_settings);
+                let own_body = immersive.then(|| self.world.bodies.get(&self.world.agent_id).copied()).flatten();
                 self.world.agent.body_turn = self.world.update_bodies(
                     world_now(),
                     dt,
@@ -11941,6 +11955,21 @@ impl App {
                     self.settings.avatar_rotate_threshold_slow,
                     self.settings.avatar_rotate_threshold_fast,
                 );
+                if immersive && !self.world.agent.is_sitting() {
+                    let id = self.world.agent_id;
+                    let forward = self.world.agent.forward();
+                    let velocity = self.world.agent.drawn_velocity();
+                    let body = self
+                        .world
+                        .bodies
+                        .entry(id)
+                        .or_insert_with(|| crate::world::body::Body::new(forward));
+                    if let Some(saved) = own_body {
+                        *body = saved;
+                    }
+                    body.update_immersive(forward, velocity, &camera_settings.immersive, self.camera.immersive_hold_body(), dt);
+                    self.world.agent.body_turn = 0;
+                }
             }
             self.revoke_on_sit();
             self.trace_own_motion();
@@ -12533,6 +12562,7 @@ impl App {
             if let Some(mut frame) = late_camera_frame {
                 let camera_settings = late_camera_settings.unwrap_or_else(|| self.settings.camera.clone());
                 frame.eye_offset = self.scene.eyes_offset(&self.world, &self.world.agent_id);
+                frame.rest_eye_offset = self.scene.rest_eyes_offset(&self.world, &self.world.agent_id);
                 frame.follow_joint_offset = camera_settings
                     .third_person_follow_joint
                     .and_then(|joint| self.scene.joint_offset(&self.world, &self.world.agent_id, joint.rig_name()));
@@ -12549,6 +12579,8 @@ impl App {
                     self.camera.update(&mut self.world, &camera_settings, &frame);
                     self.director_aim();
                 }
+                self.camera
+                    .collide_immersive(&self.world, &self.scene, &camera_settings, frame.aspect, dt);
                 if let Some(controls) = late_controls {
                     // AgentUpdate must describe the displayed eye and aim,
                     // keeping the movement, script and RLVa flags prepared above.
@@ -12744,7 +12776,8 @@ impl App {
             self.scene
                 .update_land_overlays(&mut gfx.renderer, &self.world, overlays, &self.palette);
             self.scene.set_first_person(
-                (self.camera.first_person_view() && studio_view.is_none()).then_some(self.settings.camera.show_avatar_in_mouselook),
+                (self.camera.first_person_view() && studio_view.is_none())
+                    .then_some(self.settings.camera.show_avatar_in_mouselook || self.camera.immersive_running()),
             );
             self.scene.update_portal_clipping(&mut gfx.renderer, &self.world);
             self.scene.build_lists(&mut gfx.renderer, &cull, self.settings.shadows);
@@ -18665,11 +18698,44 @@ impl App {
         // the Legacy Viewer's CameraAngle is the user's under @setcam too
         // (panel_preferences_move.xml): only bounded by the fov limits
         self.options_ui.rlva_camera_fov_locked = false;
+        self.options_ui.first_person_attachments = self
+            .world
+            .objects
+            .iter()
+            .filter_map(|(_, object)| {
+                let parent = self.world.objects.parent_of(object)?;
+                if self.world.objects.get(parent)?.full_id != self.world.agent_id {
+                    return None;
+                }
+                if self
+                    .world
+                    .avatar_lib
+                    .attach_points
+                    .get(&object.attachment_point())
+                    .is_some_and(|p| p.hud)
+                {
+                    return None;
+                }
+                let item = object.attachment_item_id()?;
+                let name = self.world.inventory.items.get(&item).map_or_else(
+                    || {
+                        self.known_object_name(&object.full_id)
+                            .unwrap_or_else(|| aurora_i18n::tr!("fp-unnamed").to_owned())
+                    },
+                    |i| i.name.clone(),
+                );
+                Some((item, name))
+            })
+            .collect();
         self.options_ui.joystick = self.joystick.snapshot.clone();
         self.options_ui.game_control = crate::game_control::View::of(&self.game_control.engine);
         self.options_ui.flycam_active = self.joystick.active;
         let before_camera = self.settings.camera.clone();
         let mut res = ui::options::show(ctx, p, &self.skin.icons, &mut self.settings, &mut self.options_ui, &mut open);
+        self.settings.camera.immersive.sanitize();
+        if res.recenter_first_person && self.camera.immersive_active(&self.settings.camera) && !self.world.rlva.camera_restricted() {
+            self.camera.recenter_immersive(&mut self.world.agent);
+        }
         if res.show_contacts_tab_on {
             self.dock_contacts();
         }

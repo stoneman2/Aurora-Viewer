@@ -443,6 +443,7 @@ pub struct OptionsUi {
     pub rlva_waits: bool,
     pub rlva_camera_preset_locked: bool,
     pub rlva_camera_fov_locked: bool,
+    pub first_person_attachments: Vec<(uuid::Uuid, String)>,
     /// RLVa `@sendim`: the Do Not Disturb response is an IM, its field greyed.
     pub rlva_sendim_locked: bool,
     pub joystick: crate::joystick::Snapshot,
@@ -806,6 +807,7 @@ pub struct OptionsResult {
     pub restore_layout: Option<String>,
     /// The camera settings went back to their defaults: the view follows.
     pub reset_camera: bool,
+    pub recenter_first_person: bool,
     /// "Show the Contacts tab" turned on: a torn-off Contacts goes back
     /// into Conversations.
     pub show_contacts_tab_on: bool,

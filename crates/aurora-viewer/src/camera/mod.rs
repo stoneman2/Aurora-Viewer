@@ -15,6 +15,7 @@ pub mod demo;
 mod focus;
 pub(crate) mod follow;
 pub mod free;
+pub mod immersive;
 mod mouselook_zoom;
 pub mod presets;
 pub mod second;
@@ -227,6 +228,7 @@ pub struct FrameInput {
     /// Animated point between the eyes relative to the rendered avatar root.
     /// Sitting and optional eye following consume it after skeleton evaluation.
     pub eye_offset: Option<Vec3>,
+    pub rest_eye_offset: Option<Vec3>,
     /// Selected skeleton joint's displacement from rest, after pose evaluation.
     pub follow_joint_offset: Option<Vec3>,
     /// The head joint as last posed, relative to the rendered avatar root:
@@ -345,6 +347,7 @@ pub struct Camera {
     pub target: Vec3,
     pub fov_y: f32,
     pub near: f32,
+    immersive: immersive::State,
     vr_mode: Option<VrView>,
     seat_camera_heading: Option<f32>,
     vr_seat_turn: f32,
@@ -502,6 +505,7 @@ impl Default for Camera {
             target: Vec3::new(128.0, 128.0, 28.0),
             fov_y: DEFAULT_FOV,
             near: 0.1,
+            immersive: immersive::State::default(),
             vr_mode: None,
             seat_camera_heading: None,
             vr_seat_turn: 0.0,
@@ -652,7 +656,7 @@ impl Camera {
     }
 
     pub fn needs_animated_eyes(&self, agent: &AgentState, s: &CameraSettings) -> bool {
-        self.mouselook() && (agent.is_sitting() || s.mouselook_follow_eyes)
+        self.mouselook() && (agent.is_sitting() || s.mouselook_follow_eyes || self.immersive_active(s))
     }
 
     /// Body-part tracking needs the current skeleton pose before computing
@@ -843,6 +847,13 @@ impl Camera {
     /// The viewing angle before FOV correction: mouse/gamepad mouselook
     /// zoom, a retained flycam lens, or the setting (CameraAngle).
     fn base_fov(&self, s: &CameraSettings) -> f32 {
+        if self.immersive_active(s) {
+            return self
+                .ml_zoom
+                .angle()
+                .or_else(|| self.gamepad_ml_zoom.angle())
+                .unwrap_or(s.immersive.lens(s.fov));
+        }
         match self.ml_zoom.angle().or_else(|| self.gamepad_ml_zoom.angle()) {
             Some(angle) if self.mouselook() => angle,
             _ => self
@@ -869,7 +880,7 @@ impl Camera {
 
     pub fn gamepad_mouselook_zoom(&mut self, pressure: f32, dt: f32, s: &CameraSettings, aspect: f32) {
         if self.mouselook() && !self.mouselook_zoom_held() {
-            self.gamepad_ml_zoom.adjust(s.fov, pressure, dt, aspect);
+            self.gamepad_ml_zoom.adjust(self.mouselook_normal_fov(s), pressure, dt, aspect);
         }
     }
 
@@ -877,7 +888,7 @@ impl Camera {
     /// the remembered zoomed angle at once. `aspect`: the window's.
     pub fn press_mouselook_zoom(&mut self, s: &CameraSettings, aspect: f32) {
         if self.mouselook() {
-            self.ml_zoom.press(s.mouselook_zoom_fov, s.fov, aspect);
+            self.ml_zoom.press(s.mouselook_zoom_fov, self.mouselook_normal_fov(s), aspect);
         }
     }
 
@@ -2136,8 +2147,12 @@ impl Camera {
     /// Mouselook: the mouse turns the avatar and tilts its view.
     pub fn look(&mut self, dx: f32, dy: f32, sensitivity: f32, agent: &mut AgentState) {
         let k = DRAG_RATE * sensitivity;
+        if self.apply_immersive_look(agent, -dx * k, -dy * k) {
+            return;
+        }
         agent.yaw -= dx * k;
         agent.pitch = crate::agent::clamp_pitch(agent.pitch - dy * k);
+        self.clamp_immersive_look(agent);
     }
 
     /// Camera keys held this frame (LLAgentCamera::updateCamera).
@@ -2509,7 +2524,16 @@ impl Camera {
     }
 
     fn update_unrestricted(&mut self, world: &mut World, s: &CameraSettings, f: &FrameInput) {
-        self.gamepad_ml_zoom.update(s.fov, f.dt, f.aspect, self.mouselook());
+        self.prepare_immersive(world, s);
+        let immersive = self.immersive_active(s);
+        if immersive {
+            self.immersive.restore_near.get_or_insert(self.near);
+            self.near = s.immersive.near;
+        } else if let Some(near) = self.immersive.restore_near.take() {
+            self.near = near;
+        }
+        self.gamepad_ml_zoom
+            .update(self.mouselook_normal_fov(s), f.dt, f.aspect, self.mouselook());
         if self.flycam_lens.is_some_and(|(original, _)| original != s.fov) {
             // A subsequent lens edit takes ownership of the value, including
             // when the user later returns to the pre-flight preference.
@@ -2526,6 +2550,9 @@ impl Camera {
         self.own = world.agent_id;
         self.avatar = avatar_frame(world, s, f.now);
         self.sync_seat(&mut world.agent, s);
+        if immersive {
+            self.clamp_immersive_look(&mut world.agent);
+        }
         if let Some((pose, _)) = self.track {
             // the Director's track: its own view; the camera it took the
             // view from waits for its return (RLVa's limits still apply to
@@ -2837,6 +2864,7 @@ impl Camera {
     fn calc_camera_target(&mut self, world: &World, s: &CameraSettings, f: &FrameInput) -> Vec3 {
         let agent = &world.agent;
         let mut camera = match self.mode {
+            CameraMode::Mouselook if self.immersive_active(s) => self.immersive_eye(world, s, f),
             CameraMode::Mouselook => self.mouselook_eye(agent, s, f.eye_offset),
             CameraMode::Follow if self.focus_on_avatar => self.follow.eye,
             CameraMode::ThirdPerson if self.focus_on_avatar => match self.sit_camera_point(world, f.now, true) {
@@ -3518,6 +3546,9 @@ impl Camera {
     /// avatar's +Z, so the view banks and pitches with the vehicle; the
     /// mode of a running transition is the one it leaves (mLastCameraMode).
     fn seated_mouselook_up(&self) -> Option<Vec3> {
+        if self.immersive.settings.enabled && self.immersive.settings.level_horizon && self.vr_mode.is_none() {
+            return None;
+        }
         let mode = if self.anim.is_some() { self.last_mode } else { self.mode };
         if mode != CameraMode::Mouselook {
             return None;
@@ -4589,6 +4620,107 @@ mod tests {
         w
     }
 
+    #[test]
+    fn immersive_lens_and_near_restore_without_changing_the_ordinary_settings() {
+        let mut world = hover_world(false);
+        let mut s = CameraSettings::default();
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut world, &s);
+        let ordinary = s.fov;
+        s.immersive.enabled = true;
+        s.immersive.fov = 85.0;
+        cam.change_to_mouselook(&mut world.agent, &s, false);
+        cam.update(&mut world, &s, &frame(0.016));
+        assert!((cam.fov_y - 85.0f32.to_radians()).abs() < 1e-5);
+        assert_eq!(cam.near, s.immersive.near);
+        assert_eq!(s.fov, ordinary);
+        cam.press_mouselook_zoom(&s, 1.0);
+        assert!((cam.base_fov(&s) - 85.0f32.to_radians()).abs() < 1e-5);
+        cam.release_mouselook_zoom(&mut s);
+        cam.change_to_default(&mut world.agent, &s);
+        cam.update(&mut world, &s, &frame(1.0));
+        assert_eq!(cam.near, 0.1);
+        assert!((cam.fov_y - ordinary).abs() < 1e-5);
+    }
+
+    #[test]
+    fn immersive_held_look_discards_excess_mouse_input_and_reverses_immediately() {
+        let mut world = hover_world(false);
+        let mut s = CameraSettings::default();
+        s.immersive.enabled = true;
+        s.immersive.hold_body = true;
+        world.agent.yaw = 0.0;
+        world.bodies.insert(world.agent_id, crate::world::body::Body::new(Vec3::X));
+        let mut cam = Camera::default();
+        cam.change_to_mouselook(&mut world.agent, &s, false);
+        cam.update(&mut world, &s, &frame(0.016));
+        for _ in 0..100 {
+            cam.look(-100.0, 0.0, 1.0, &mut world.agent);
+        }
+        cam.look(-10000.0, 0.0, 1.0, &mut world.agent);
+        assert!((world.agent.yaw - s.immersive.look_left.to_radians()).abs() < 1e-5);
+        let before = world.agent.yaw;
+        cam.look(1.0, 0.0, 1.0, &mut world.agent);
+        assert!(world.agent.yaw < before);
+        cam.look(0.0, 10000.0, 1.0, &mut world.agent);
+        assert!((world.agent.pitch + s.immersive.look_down.to_radians()).abs() < 1e-5);
+        s.immersive.enabled = false;
+        cam.update(&mut world, &s, &frame(0.016));
+        cam.look(-1000.0, 0.0, 1.0, &mut world.agent);
+        assert!(world.agent.yaw > s.immersive.look_left.to_radians());
+    }
+
+    #[test]
+    fn immersive_seated_limits_follow_the_body_and_preserve_camera_decoupling() {
+        let mut world = hover_world(true);
+        let mut s = CameraSettings::default();
+        s.immersive.enabled = true;
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut world, &s);
+        cam.change_to_mouselook(&mut world.agent, &s, false);
+        cam.update(&mut world, &s, &frame(0.016));
+        for _ in 0..100 {
+            cam.look(-100.0, 0.0, 1.0, &mut world.agent);
+        }
+        let body = cam.avatar.seat.unwrap().inverse() * cam.avatar.render_rotation * Vec3::X;
+        let relative = immersive::signed_angle(cam.seat.unwrap().local_yaw - body.y.atan2(body.x));
+        assert!((relative - s.immersive.look_left.to_radians()).abs() < 1e-4);
+        let seat = world
+            .objects
+            .iter()
+            .find(|(_, o)| !o.is_avatar() && o.parent_id == 0)
+            .map(|(i, _)| i)
+            .unwrap();
+        world.objects.get_mut(seat).unwrap().update_flags |= FLAGS_CAMERA_DECOUPLED;
+        cam.update(&mut world, &s, &frame(0.016));
+        let before = world.agent.yaw;
+        cam.look(-500.0, 0.0, 1.0, &mut world.agent);
+        assert!((world.agent.yaw - before - 500.0 * DRAG_RATE).abs() < 1e-4);
+    }
+
+    #[test]
+    fn immersive_eye_offsets_preserve_mouse_aim_and_follow_root_motion_immediately() {
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut s = CameraSettings::default();
+        s.immersive.enabled = true;
+        s.immersive.forward = 0.0;
+        s.immersive.neck_clearance = 0.0;
+        let mut cam = Camera::default();
+        cam.change_to_mouselook(&mut world.agent, &s, false);
+        let mut input = frame(0.016);
+        input.eye_offset = Some(Vec3::new(0.1, 0.0, 0.65));
+        cam.update(&mut world, &s, &input);
+        let before = cam.position;
+        world.agent.position += Vec3::X;
+        cam.update(&mut world, &s, &input);
+        assert!(cam.position.abs_diff_eq(before + Vec3::X, 1e-5));
+        let forward = cam.forward();
+        input.eye_offset = Some(Vec3::new(0.12, 0.02, 0.69));
+        cam.update(&mut world, &s, &input);
+        assert!(cam.forward().abs_diff_eq(forward, 1e-5));
+        assert!(cam.position.z < world.agent.position.z + 0.69);
+    }
+
     fn frame(dt: f32) -> FrameInput {
         FrameInput {
             dt,
@@ -4597,6 +4729,7 @@ mod tests {
             build_mode: false,
             edit_tracking: None,
             eye_offset: None,
+            rest_eye_offset: None,
             follow_joint_offset: None,
             head_offset: None,
             draw_distance: 128.0,

@@ -852,3 +852,4 @@ notecard-lsl-demo =
     { "    }" }
     { "}" }
     ```
+fp-seated-tip = Limit looking relative to your seated body. Existing camera-decoupled vehicle behaviour is respected.

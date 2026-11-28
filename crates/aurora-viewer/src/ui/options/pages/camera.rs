@@ -272,6 +272,7 @@ fn mouselook(cx: &mut Cx) {
             tr!("ui-options-camera-follow-eyes-tip"),
             &field!(camera.mouselook_follow_eyes),
         );
+        immersive(cx);
         cx.toggle(
             tr!("ui-options-camera-alt-right-click-menu"),
             tr!("ui-options-camera-alt-right-click-menu-tip"),
@@ -317,6 +318,123 @@ fn mouselook(cx: &mut Cx) {
                 );
             });
         });
+    });
+}
+
+fn immersive(cx: &mut Cx) {
+    use aurora_i18n::tr;
+    cx.toggle(tr!("fp-enabled"), tr!("fp-enabled-tip"), &field!(camera.immersive.enabled));
+    let disabled = !cx.s.camera.immersive.enabled;
+    cx.subs(disabled, |cx| {
+        let p = cx.p;
+        let mut recenter = false;
+        cx.row(tr!("fp-recenter"), "", &Nothing, |ui, _| {
+            recenter = crate::ui::widgets::action_button(
+                ui,
+                &p,
+                "restore",
+                tr!("fp-recenter"),
+                crate::ui::widgets::ActionKind::Flat,
+                egui::vec2(0.0, 26.0),
+            )
+            .clicked();
+            false
+        });
+        if recenter {
+            cx.r.recenter_first_person = true;
+        }
+        cx.slider(tr!("fp-fov"), tr!("fp-fov-tip"), &field!(camera.immersive.fov), 0.0..=120.0, "°");
+        cx.toggle(tr!("fp-eyes"), tr!("fp-eyes-tip"), &field!(camera.immersive.animated_eyes));
+        cx.slider(
+            tr!("fp-stabilization"),
+            tr!("fp-stabilization-tip"),
+            &field!(camera.immersive.half_life),
+            0.0..=0.5,
+            " s",
+        );
+        cx.slider(
+            tr!("fp-motion"),
+            tr!("fp-motion-tip"),
+            &field!(camera.immersive.motion),
+            0.0..=1.0,
+            "",
+        );
+        cx.slider(tr!("fp-forward"), "", &field!(camera.immersive.forward), -0.3..=0.3, " m");
+        cx.slider(tr!("fp-left"), "", &field!(camera.immersive.left), -0.3..=0.3, " m");
+        cx.slider(tr!("fp-up"), "", &field!(camera.immersive.up), -0.3..=0.3, " m");
+        cx.slider(
+            tr!("fp-neck"),
+            tr!("fp-neck-tip"),
+            &field!(camera.immersive.neck_clearance),
+            0.0..=0.3,
+            " m",
+        );
+        cx.toggle(tr!("fp-head"), tr!("fp-head-tip"), &field!(camera.immersive.hide_head));
+        cx.toggle(tr!("fp-body"), tr!("fp-body-tip"), &field!(camera.immersive.body_follow));
+        cx.slider(tr!("fp-turn-start"), "", &field!(camera.immersive.turn_start), 1.0..=150.0, "°");
+        cx.slider(
+            tr!("fp-turn-stop"),
+            tr!("fp-turn-stop-tip"),
+            &field!(camera.immersive.turn_stop),
+            0.0..=149.0,
+            "°",
+        );
+        cx.slider(tr!("fp-turn-speed"), "", &field!(camera.immersive.turn_speed), 10.0..=720.0, "°/s");
+        cx.toggle(tr!("fp-hold"), tr!("fp-hold-tip"), &field!(camera.immersive.hold_body));
+        cx.toggle(tr!("fp-seated"), tr!("fp-seated-tip"), &field!(camera.immersive.seated_limits));
+        cx.slider(tr!("fp-look-left"), "", &field!(camera.immersive.look_left), 0.0..=170.0, "°");
+        cx.slider(tr!("fp-look-right"), "", &field!(camera.immersive.look_right), 0.0..=170.0, "°");
+        cx.slider(tr!("fp-look-up"), "", &field!(camera.immersive.look_up), 0.0..=89.0, "°");
+        cx.slider(tr!("fp-look-down"), "", &field!(camera.immersive.look_down), 0.0..=89.0, "°");
+        cx.toggle(tr!("fp-horizon"), tr!("fp-horizon-tip"), &field!(camera.immersive.level_horizon));
+        cx.toggle(tr!("fp-collision"), tr!("fp-collision-tip"), &field!(camera.immersive.collisions));
+        cx.slider(tr!("fp-clearance"), "", &field!(camera.immersive.clearance), 0.005..=0.1, " m");
+        cx.slider(tr!("fp-recovery"), "", &field!(camera.immersive.recovery), 0.0..=1.0, " s");
+        cx.slider(
+            tr!("fp-near"),
+            tr!("fp-near-tip"),
+            &field!(camera.immersive.near),
+            0.005..=0.1,
+            " m",
+        );
+        let attachments = cx.st.first_person_attachments.clone();
+        cx.wide().row(
+            tr!("fp-attachments"),
+            tr!("fp-attachments-tip"),
+            &field!(camera.immersive.attachments),
+            |ui, s| {
+                let mut changed = false;
+                ui.vertical(|ui| {
+                    for (id, name) in &attachments {
+                        let current = s.camera.immersive.attachments.get(id).copied();
+                        let mut choice = current;
+                        ui.horizontal(|ui| {
+                            ui.label(name);
+                            egui::ComboBox::from_id_salt(("first_person_attachment", id))
+                                .selected_text(match choice {
+                                    None => tr!("fp-auto"),
+                                    Some(true) => tr!("fp-hide"),
+                                    Some(false) => tr!("fp-show"),
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut choice, None, tr!("fp-auto"));
+                                    ui.selectable_value(&mut choice, Some(true), tr!("fp-hide"));
+                                    ui.selectable_value(&mut choice, Some(false), tr!("fp-show"));
+                                });
+                        });
+                        if choice != current {
+                            changed = true;
+                            if let Some(hide) = choice {
+                                s.camera.immersive.attachments.insert(*id, hide);
+                            } else {
+                                s.camera.immersive.attachments.remove(id);
+                            }
+                        }
+                    }
+                });
+                changed
+            },
+        );
     });
 }
 

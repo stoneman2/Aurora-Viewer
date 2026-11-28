@@ -15,6 +15,7 @@ pub mod blend_order;
 mod blender_live;
 pub mod body_physics;
 pub mod build_hologram;
+mod camera_collision;
 pub mod complexity;
 pub mod creation_preview;
 pub(crate) mod default_motions;
@@ -1171,6 +1172,8 @@ pub struct Scene {
     pub agent_idx: Option<usize>,
     /// FirstPersonAvatarVisible while in mouselook; None otherwise.
     pub first_person: Option<bool>,
+    immersive_visibility: Option<crate::camera::immersive::Settings>,
+    immersive_visibility_dirty: bool,
     rlva_render_state: (Option<Uuid>, bool, bool),
     /// The glTF materials `@setcam_textures` covers (`rlva_pbr_snapshot`).
     rlva_pbr_covered: HashSet<Uuid>,
@@ -1905,6 +1908,8 @@ impl Scene {
             env_tex: [(Uuid::nil(), 0); 6],
             agent_idx: None,
             first_person: None,
+            immersive_visibility: None,
+            immersive_visibility_dirty: false,
             rlva_render_state: (None, false, false),
             rlva_pbr_covered: HashSet::new(),
             lists: DrawLists::default(),
@@ -3177,6 +3182,7 @@ impl Scene {
     /// full `sync_object`. What an avatar wears is placed by the GPU from
     /// the anchors written here (anchors.rs) and is not visited.
     pub fn sync(&mut self, renderer: &mut Renderer, world: &mut World, view: &CullView) {
+        self.refresh_immersive_visibility(renderer, world);
         self.finish_mesh_lod_resets(world, Instant::now());
         self.update_surface_protection(world);
         if self.parcel_visibility_version != world.parcel_visibility.version {
@@ -4051,7 +4057,7 @@ impl Scene {
         }
         let wearer = Self::wearer_avatar(world, idx);
         let owner_avatar = wearer.map(|(_, i)| i);
-        let first_person_hidden = Self::attachment_first_person_hidden(world, idx);
+        let first_person_hidden = self.immersive_attachment_hidden(world, idx);
         // what its mesh is asked for at: its size on screen, and ours first
         let rank_radius = sync_plan::mesh_rank_radius(lod_radius, wearer.is_some());
         let need = MeshNeed {
@@ -4831,6 +4837,72 @@ impl Scene {
             || self.agent_idx.is_none()
             || g.avatar(idx) != self.agent_idx
             || (self.first_person == Some(true) && !g.first_person_hidden)
+    }
+
+    fn immersive_attachment_hidden(&self, world: &World, idx: usize) -> bool {
+        let automatic = Self::attachment_first_person_hidden(world, idx);
+        let Some(settings) = &self.immersive_visibility else {
+            return automatic;
+        };
+        if Self::wearer_avatar(world, idx).is_none_or(|(id, _)| id != world.agent_id) {
+            return automatic;
+        }
+        let mut root = idx;
+        for _ in 0..64 {
+            let Some(object) = world.objects.get(root) else {
+                break;
+            };
+            let Some(parent) = world.objects.parent_of(object) else {
+                break;
+            };
+            if world.objects.get(parent).is_some_and(|p| p.is_avatar()) {
+                if world
+                    .avatar_lib
+                    .attach_points
+                    .get(&object.attachment_point())
+                    .is_some_and(|p| p.hud)
+                {
+                    return false;
+                }
+                return object
+                    .attachment_item_id()
+                    .and_then(|id| settings.attachments.get(&id))
+                    .copied()
+                    .unwrap_or(automatic && settings.hide_head);
+            }
+            root = parent;
+        }
+        automatic && settings.hide_head
+    }
+
+    /// Update only worn records when local visibility preferences change.
+    pub fn set_immersive_visibility(&mut self, settings: Option<&crate::camera::immersive::Settings>) {
+        self.pick.enable_camera(settings.is_some_and(|s| s.collisions));
+        if self.immersive_visibility.as_ref() != settings {
+            self.immersive_visibility = settings.cloned();
+            self.immersive_visibility_dirty = true;
+            self.hover.invalidate();
+        }
+    }
+
+    fn refresh_immersive_visibility(&mut self, renderer: &mut Renderer, world: &World) {
+        if !self.immersive_visibility_dirty {
+            return;
+        }
+        let Some(own) = world.objects.index_of_uuid(&world.agent_id) else {
+            return;
+        };
+        self.immersive_visibility_dirty = false;
+        for idx in 0..self.gpu.len() {
+            if self.gpu[idx].owner_avatar != Some(own) {
+                continue;
+            }
+            let hidden = self.immersive_attachment_hidden(world, idx);
+            if self.gpu[idx].first_person_hidden != hidden {
+                self.gpu[idx].first_person_hidden = hidden;
+                renderer.cull.objects.set(idx, self.gpu[idx].cull_object(idx));
+            }
+        }
     }
 
     pub fn set_first_person(&mut self, show: Option<bool>) {
@@ -6565,6 +6637,21 @@ impl Scene {
         Some(self.motions.get(id)?.eyes_pos()? - world.avatar_lib.pelvis)
     }
 
+    pub fn rest_eyes_offset(&self, world: &World, id: &Uuid) -> Option<Vec3> {
+        let rig = &world.avatar_lib.rig;
+        let skeleton = self.skeletons.get(id)?;
+        let joints = skeleton.neutral_joints.get_or_init(|| {
+            let base = &skeleton.base;
+            rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale)
+                .iter()
+                .map(|m| m.w_axis.truncate())
+                .collect()
+        });
+        let left = *rig.names.get("mEyeLeft")?;
+        let right = *rig.names.get("mEyeRight")?;
+        Some((*joints.get(left)? + *joints.get(right)?) * 0.5 - world.avatar_lib.pelvis)
+    }
+
     /// The head joint as last posed, relative to the avatar root (as
     /// `eyes_offset`).
     pub fn head_offset(&self, world: &World, id: &Uuid) -> Option<Vec3> {
@@ -7491,6 +7578,32 @@ mod tests {
     }
 
     #[test]
+    fn immersive_attachment_overrides_use_item_identity_and_restore_automatic_visibility() {
+        let lib = Arc::new(AvatarLibrary::load());
+        let mut world = World::new(lib.clone());
+        world.agent_id = crate::demo::DEMO_AGENT;
+        for event in crate::demo::events()
+            .into_iter()
+            .chain(crate::demo::first_person_visibility_events())
+        {
+            world.apply(event);
+        }
+        let idx = world.objects.index_of_uuid(&crate::demo::action_id(29_001)).unwrap();
+        let item = Uuid::from_u128(0x1015_1234);
+        // The standard attachment item name-value, as supplied by the simulator.
+        let object = world.objects.get_mut(idx).unwrap();
+        object.name_values = format!("AttachItemID STRING RW SV {item}");
+        let mut scene = Scene::new(Default::default(), lib);
+        let mut settings = crate::camera::immersive::Settings::default();
+        assert!(scene.immersive_attachment_hidden(&world, idx));
+        settings.attachments.insert(item, false);
+        scene.set_immersive_visibility(Some(&settings));
+        assert!(!scene.immersive_attachment_hidden(&world, idx));
+        scene.set_immersive_visibility(None);
+        assert!(scene.immersive_attachment_hidden(&world, idx));
+    }
+
+    #[test]
     fn a_worn_prim_changing_has_its_wearers_bake_slots_looked_at_again() {
         let lib = Arc::new(AvatarLibrary::load());
         let mut world = World::new(lib.clone());
@@ -7881,6 +7994,7 @@ mod tests {
                 build_mode: false,
                 edit_tracking: None,
                 eye_offset: scene.eyes_offset(&world, &owner),
+                rest_eye_offset: scene.rest_eyes_offset(&world, &owner),
                 follow_joint_offset: scene.joint_offset(&world, &owner, "mHead"),
                 head_offset: scene.head_offset(&world, &owner),
                 draw_distance: 128.0,
@@ -7947,6 +8061,7 @@ mod tests {
             build_mode: false,
             edit_tracking: None,
             eye_offset: scene.eyes_offset(&world, &owner),
+            rest_eye_offset: scene.rest_eyes_offset(&world, &owner),
             follow_joint_offset: scene.joint_offset(&world, &owner, "mHead"),
             head_offset: scene.head_offset(&world, &owner),
             draw_distance: 128.0,

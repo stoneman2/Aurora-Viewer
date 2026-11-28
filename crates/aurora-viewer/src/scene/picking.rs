@@ -451,6 +451,54 @@ impl Scene {
             .0
     }
 
+    /// Short camera clearance probe, using both triangle windings. Own worn
+    /// geometry is handled by view visibility, not by moving the camera.
+    pub fn immersive_candidates(&self, center: Vec3, radius: f32) -> Vec<usize> {
+        let mut candidates = Vec::new();
+        self.pick.camera_candidates(center, radius, &mut candidates);
+        candidates
+    }
+
+    pub fn immersive_probe(&self, world: &World, candidates: &[usize], origin: Vec3, direction: Vec3, far: f32) -> Option<f32> {
+        let ray = (origin, direction);
+        let now = Instant::now();
+        let own = world.objects.index_of_uuid(&world.agent_id);
+        let mut nearest: Option<f32> = None;
+        for &idx in candidates {
+            let Some(g) = self.gpu.get(idx) else {
+                continue;
+            };
+            let Some(object) = world.objects.get(idx) else {
+                continue;
+            };
+            if g.hud
+                || g.is_avatar
+                || g.rigged
+                || (own.is_some() && g.owner_avatar == own)
+                || object.extra.reflection_probe.is_some()
+                || !ray_may_hit(g, ray)
+            {
+                continue;
+            }
+            if let Some(distance) = self.face_distance(world, idx, ray, now, false, FacePick::Geometry)
+                && distance.is_finite()
+                && distance >= 0.0
+                && distance <= far
+            {
+                nearest = Some(nearest.map_or(distance, |n| n.min(distance)));
+            }
+        }
+        if direction.z.abs() > 1e-6
+            && let Some(land) = world.ground_height(origin)
+        {
+            let t = (land - origin.z) / direction.z;
+            if t >= 0.0 && t <= far {
+                nearest = Some(nearest.map_or(t, |n| n.min(t)));
+            }
+        }
+        nearest
+    }
+
     #[allow(clippy::too_many_arguments)] // Selection inputs, the button's alpha policy and the probe's.
     fn selection_pick_mode(
         &self,

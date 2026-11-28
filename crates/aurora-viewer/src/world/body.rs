@@ -93,6 +93,38 @@ pub struct Body {
 }
 
 impl Body {
+    /// Local first-person body presentation. Mouse aim and movement authority
+    /// remain in the agent frame; cosmetic catch-up emits no script controls.
+    pub fn update_immersive(&mut self, aim: Vec3, velocity: Vec3, settings: &crate::camera::immersive::Settings, held: bool, dt: f32) {
+        if held || !settings.body_follow || dt <= 0.0 {
+            self.turning = false;
+            return;
+        }
+        let fwd = flat(aim);
+        if fwd == Vec3::ZERO {
+            return;
+        }
+        let target = fwd.y.atan2(fwd.x);
+        let body = self.rotation * Vec3::X;
+        let current = body.y.atan2(body.x);
+        let difference = crate::camera::immersive::signed_angle(target - current);
+        let moving = velocity.truncate().length_squared() > 0.01;
+        let start = if moving { 5.0f32 } else { settings.turn_start }.to_radians();
+        let stop = if moving { 1.0f32 } else { settings.turn_stop }.to_radians();
+        if difference.abs() > start {
+            self.turning = true;
+        }
+        if difference.abs() <= stop {
+            self.turning = false;
+        }
+        if self.turning {
+            let step = (difference.abs() - stop)
+                .max(0.0)
+                .min(settings.turn_speed.to_radians() * dt.min(0.2));
+            self.rotation = Quat::from_rotation_z(current + step * difference.signum());
+        }
+    }
+
     pub fn new(prim_dir: Vec3) -> Body {
         let fwd = match flat(prim_dir) {
             v if v == Vec3::ZERO => Vec3::X,
@@ -198,6 +230,44 @@ impl Body {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn immersive_body_holds_then_catches_up_and_never_turns_when_held() {
+        let settings = crate::camera::immersive::Settings::default();
+        let mut body = Body::new(Vec3::X);
+        let aim = |degrees: f32| Quat::from_rotation_z(degrees.to_radians()) * Vec3::X;
+        for _ in 0..60 {
+            body.update_immersive(aim(40.0), Vec3::ZERO, &settings, false, 1.0 / 60.0);
+        }
+        assert_eq!(body.rotation, Quat::IDENTITY);
+        for _ in 0..120 {
+            body.update_immersive(aim(80.0), Vec3::ZERO, &settings, false, 1.0 / 60.0);
+        }
+        assert!((yaw(body.rotation) - 60.0).abs() < 0.01);
+        let before = body.rotation;
+        body.update_immersive(aim(-80.0), Vec3::ZERO, &settings, true, 1.0);
+        assert_eq!(body.rotation, before);
+    }
+
+    #[test]
+    fn immersive_body_crosses_the_angle_seam_by_the_shortest_turn() {
+        let settings = crate::camera::immersive::Settings {
+            turn_start: 5.0,
+            turn_stop: 1.0,
+            ..Default::default()
+        };
+        let start = Quat::from_rotation_z(175.0f32.to_radians());
+        let mut body = Body::new(start * Vec3::X);
+        body.update_immersive(
+            Quat::from_rotation_z(-175.0f32.to_radians()) * Vec3::X,
+            Vec3::ZERO,
+            &settings,
+            false,
+            0.016,
+        );
+        let angle = yaw(body.rotation);
+        assert!(angle > 175.0 || angle < -175.0);
+    }
 
     fn yaw(q: Quat) -> f32 {
         let f = q * Vec3::X;

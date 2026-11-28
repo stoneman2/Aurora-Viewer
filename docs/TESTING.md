@@ -1114,7 +1114,7 @@ when unfocused") is ignored during a screenshot.
 | Variable | Effect |
 |---|---|
 | `AURORA_DEMO_CAM="yaw,pitch,dist"` | Places the camera around the avatar |
-| `AURORA_DEMO_CAMERA=<scenario>` | Camera scenario (see Details), including `head-follow`, `pelvis-follow` and `hand-follow` |
+| `AURORA_DEMO_CAMERA=<scenario>` | Camera scenario (see Details), including body-part following and immersive first person |
 | `AURORA_DEMO_DIRECTOR=1\|play\|lock\|green\|record\|record-alpha\|orbit\|capture\|anim\|montage\|titles\|render` | The Director open on a track of four keyframes around the avatar, that track playing, the view locked on the avatar's neck, the avatar alone on a green screen, a second of the track recorded, the track replaced by an orbit shot round the avatar, a path flown by hand made keyframes, keyframes with an animation, a lens and a time of day, a montage of two shots, fades and titles played, or a second rendered as PNG images (see Details) |
 | `AURORA_DEMO_DIRECTOR_FILM=<file>` | The Director's recording writes its raw frames to that file, with no encoder (see Details) |
 | `AURORA_DIRECTOR_FFMPEG=pack` | The Director looks for no ffmpeg but the project's pack, to try its download on a computer that has ffmpeg (see Details) |
@@ -1159,6 +1159,19 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_CHATCMD="<commands>"` | Types commands in the chat bar |
 
 ### Details
+
+- **`AURORA_DEMO_CAMERA=immersive|immersive-down|immersive-turn`**: enable
+  immersive desktop mouselook for this launch, add local test attachments at
+  frame 500, enter first person at 600 and log at 680/740/820. `immersive-down`
+  looks down at 640; `immersive-turn` turns 41 degrees without crossing the
+  default body's 55-degree catch-up threshold. Capture at frame 740 or later
+  with `AURORA_FPS_LIMIT=60`. Compare ordinary `ml-eyes-on-body-on`, shadows,
+  neck clearance, nearby geometry and the position of hidden attachments.
+  Human grid checks: mesh bodies (separate and combined heads), hair and muzzle
+  attachments, animation overrides, crouching, reclined seats, moving vehicles,
+  camera-decoupled vehicles and RLVa camera/unsit restrictions. Settings changed
+  in Preferences persist for every viewer; the scenario's initial mode choice is
+  a launch-only override and is not written to the saved camera settings.
 
 - **`AURORA_DEMO_AVATAR_ALIGN=nearest|full|mini`**: every turn logs
   `avatar align: bearing <before>° -> <after>°` (bearings from north,

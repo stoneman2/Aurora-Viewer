@@ -116,6 +116,13 @@ pub fn steps(spec: &str, frame: u64) -> Vec<Step> {
     let num = |i: usize| parts.get(i).and_then(|v| v.parse::<f32>().ok());
     let mut out = Vec::new();
     match parts.first().copied().unwrap_or("") {
+        "immersive" | "immersive-down" | "immersive-turn" => match frame {
+            600 => out.extend([Step::ToggleMouselook, Step::Log]),
+            640 if spec == "immersive-down" => out.push(Step::Drag(0.0, 300.0)),
+            640 if spec == "immersive-turn" => out.push(Step::Drag(-170.0, 0.0)),
+            680 | 740 | 820 => out.push(Step::Log),
+            _ => {}
+        },
         mode @ ("right-click" | "right-jitter" | "right-drag" | "right-slow") => {
             let (Some(x), Some(y)) = (num(1), num(2)) else {
                 return out;

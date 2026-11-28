@@ -1273,6 +1273,19 @@ only a primary title drag released there uses the existing reattachment path.
 Detached entries leave both chat lists; closing nearby chat or Contacts restores
 its pinned tab without opening the container.
 
+The optional desktop comfort controller in `camera/immersive.rs` leaves mouse
+aim independent of animated eye translation. Its avatar-local filter resets on
+seat/appearance changes and large root steps. `app.rs` updates the drawn body's
+independent turn before posing, finalizes the eye after posing, and applies local
+surface clearance before the renderer and AgentUpdate consume the view. The mode
+has its own vertical lens and near plane, restored on exit, and does not affect
+headset tracking. `scene/camera_collision.rs` is an incremental spatial hash fed
+by `PickIndex::set`; one local candidate set serves all bounded clearance probes.
+Worn-item visibility overrides are local inventory identities in the camera
+settings; main-view culling and picking share the result, while shadow and
+reflection geometry remains intact. Neck clearance moves the eye forward while
+looking down; it does not close arbitrary mesh topology.
+
 First-person avatar visibility follows `LLAgent::needsRenderAvatar/Head` and
 `LLVOAvatarSelf::updateAttachmentVisibility`: `CameraSettings::show_avatar_in_mouselook`
 defaults off. System head faces and `avatar_lad.xml` attachment-point visibility
