@@ -3846,6 +3846,9 @@ mod imp {
         reflex_wanted: bool,
         /// destroyed, its timelines with it ([`Presenter::end`])
         ended: bool,
+        /// an end refused (Streamline's lock not had): said once, tried
+        /// again by the next `end`
+        end_refused: bool,
         /// this frame's token, from [`Presenter::begin`], and its value
         token: Option<(usize, u32)>,
         /// a Reflex or PCL call failed: said once, then they stop
@@ -3992,6 +3995,7 @@ mod imp {
                 reflex,
                 reflex_wanted,
                 ended: false,
+                end_refused: false,
                 token: None,
                 latency_failed: false,
             })
@@ -4264,7 +4268,8 @@ mod imp {
         /// of `ready`. False when Streamline's lock could not be had: the
         /// presenter is left running, to the start's end, and with it its
         /// timelines and every image it took, which the caller must then
-        /// leave too (and the window's surface may stay its swapchain's).
+        /// leave too (and the window's surface may stay its swapchain's),
+        /// until an `end` that has it.
         pub(crate) fn end(&mut self) -> bool {
             if std::mem::replace(&mut self.ended, true) {
                 return true;
@@ -4284,7 +4289,12 @@ mod imp {
                     }
                 }
             } else {
-                log::error!("DLSS frame generation: Streamline still busy: the presenter, its timelines and images are left to it");
+                if !std::mem::replace(&mut self.end_refused, true) {
+                    log::error!(
+                        "DLSS frame generation: Streamline still busy: the presenter, its timelines and images are left to it until it is had"
+                    );
+                }
+                self.ended = false;
                 return false;
             }
             let semaphores = [self.ready];
