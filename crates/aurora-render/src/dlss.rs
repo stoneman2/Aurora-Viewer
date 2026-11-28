@@ -182,6 +182,8 @@ mod sl {
     /// `sl::Result`: `eOk` and the values the viewer tells apart.
     pub const OK: i32 = 0;
     pub const ERROR_DRIVER_OUT_OF_DATE: i32 = 2;
+    #[cfg_attr(not(windows), allow(dead_code, reason = "Windows' Reflex only"))]
+    pub const ERROR_REFLEX_API: i32 = 14;
     pub const ERROR_INVALID_PARAMETER: i32 = 25;
 
     /// `sl::Result`'s name, for the log.
@@ -264,6 +266,10 @@ mod sl {
         pub const SPECULAR_ALBEDO: u32 = 8;
         /// normals with the roughness in w (`DLSSDNormalRoughnessMode::ePacked`)
         pub const NORMAL_ROUGHNESS: u32 = 14;
+        /// `kBufferTypeUIColorAndAlpha`: the interface alone, premultiplied,
+        /// alpha 0 where there is none (DLSS-G guide, UI handling)
+        #[cfg_attr(not(windows), allow(dead_code))]
+        pub const UI_COLOR_AND_ALPHA: u32 = 23;
     }
 
     /// `sl::DLSSDNormalRoughnessMode::ePacked`
@@ -1670,7 +1676,7 @@ mod imp {
     use ash::vk;
     use std::ffi::{CStr, CString};
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
     use wgpu::hal::api::Vulkan;
 
     /// Streamline application id of this local build (any fixed UUID).
@@ -1950,6 +1956,19 @@ mod imp {
         FG_SUPPORTED.load(Ordering::Relaxed)
     }
 
+    /// Streamline's answer when it said no to frame generation on this
+    /// device (an `sl::Result`; OK when it said yes or was not asked):
+    /// `ERROR_REFLEX_API` for Reflex refused on Windows. Asked and forgotten
+    /// with [`FG_SUPPORTED`].
+    static FG_REFUSED: AtomicI32 = AtomicI32::new(sl::OK);
+
+    /// Why frame generation cannot run on the device DLSS started on, when
+    /// Streamline said why; None while it can, or before it was asked.
+    pub(crate) fn fg_unavailable() -> Option<crate::DlssFgUnavailable> {
+        let r = FG_REFUSED.load(Ordering::Relaxed);
+        (r != sl::OK && !fg_ready()).then(|| super::unavailable_of(r, sl::result_name(r)))
+    }
+
     /// `AURORA_DLSS_RR` for a test: `1` turns Ray Reconstruction on
     /// whatever the setting, `0` or `off` keeps it out, the device's
     /// extensions too; unset or empty, None.
@@ -2115,9 +2134,17 @@ mod imp {
         // (VR's reason only with the files there: without, setting them up
         // is what Preferences says)
         let files = || folder().is_some_and(|dir| std::path::Path::new(dir).join(sl::SHIM).is_file());
+        // (Windows: a start left on a lost device keeps DLSS off until the
+        // viewer restarts, `fresh`, though the next device opens with the
+        // extensions: Busy's note says so, where Ready showed FSR's rows
+        // with no word why)
+        #[cfg(windows)]
+        let busy = BUSY.load(Ordering::Relaxed) || GIVEN_UP.load(Ordering::Relaxed);
+        #[cfg(not(windows))]
+        let busy = BUSY.load(Ordering::Relaxed);
         // (BUSY first: a VR headset's device opened without Streamline for that
         // reason is not the headset's doing)
-        if BUSY.load(Ordering::Relaxed) && forced() != Some(false) && files() {
+        if busy && forced() != Some(false) && files() {
             S::Busy
         } else if XR.load(Ordering::Relaxed) && forced() != Some(false) && files() {
             S::Vr
@@ -2708,6 +2735,7 @@ mod imp {
         RR_UNAVAILABLE.store(false, Ordering::Relaxed);
         RR_REFUSED.store(false, Ordering::Relaxed);
         FG_SUPPORTED.store(false, Ordering::Relaxed);
+        FG_REFUSED.store(sl::OK, Ordering::Relaxed);
         SNAPSHOT_RR_REFUSED.store(false, Ordering::Relaxed);
         FAILED.store(false, Ordering::Relaxed);
         REFUSAL.store(false, Ordering::Relaxed);
@@ -3325,6 +3353,8 @@ mod imp {
                 let fg = unsafe { (lib.is_feature_supported)(sl::FEATURE_DLSS_G, &adapter) };
                 #[allow(unused_mut)] // Windows: Reflex too
                 let mut ok = fg == sl::OK;
+                #[allow(unused_mut)] // Windows: Reflex too
+                let mut refused = fg;
                 if !ok {
                     log::info!("DLSS: no frame generation here ({})", sl::result_name(fg));
                 }
@@ -3343,9 +3373,11 @@ mod imp {
                     if let Err(e) = reflex {
                         log::error!("DLSS: no frame generation here: {e}");
                         ok = false;
+                        refused = sl::ERROR_REFLEX_API;
                     }
                 }
                 FG_SUPPORTED.store(ok, Ordering::Relaxed);
+                FG_REFUSED.store(refused, Ordering::Relaxed);
                 if ok {
                     log::info!("DLSS: frame generation supported here");
                 }
@@ -4641,13 +4673,20 @@ mod imp {
         /// the smallest side frame generation takes (`min`)
         small: bool,
         /// the window's size at the last present asked on, and the size a
-        /// status other than OK was read at: off there, until the window
-        /// takes another size (DLSS-G guide §14.3: on in an invalid state,
-        /// it paints the frame pink)
+        /// status other than OK was read at: off there, tried once more
+        /// after a moment, then off until the window takes another size
+        /// (DLSS-G guide §14.3: on in an invalid state, it paints the frame
+        /// pink)
         size: Option<(u32, u32)>,
         bad: Option<(u32, u32)>,
         /// presents in a row read with a status other than OK
         bad_run: u32,
+        /// when `bad` was set, and whether that size was already tried
+        /// again once ([`super::fg_retry_due`]); `ok_run` presents in a
+        /// row read OK since, which give the try back
+        bad_since: Option<std::time::Instant>,
+        retried: bool,
+        ok_run: u32,
         /// asked on once for this viewport: asked off, without its memory
         /// kept, as the feature goes ([`Dlss::retire`])
         used: bool,
@@ -5760,11 +5799,15 @@ mod imp {
 
         /// Windows' frame generation, before the frame's last submit: the
         /// window's image before the interface (`hudless`, at the window's
-        /// size, in its format) and the copies of the depth and the motion
+        /// size, in its format), the interface alone (`ui`, the same, as
+        /// dlss_fg.rs `Interface` draws it; None with `AURORA_DLSS_FG_UI=0`)
+        /// and the copies of the depth and the motion
         /// ([`Dlss::fg_copy_inputs`]) tagged with the frame's token, and
         /// frame generation asked on for the present, [`fg_frames`]
-        /// generated per frame drawn (1 for 2x, at most what the GPU says).
-        /// Off with `hudless` None (the setting off, a modal's blur, a
+        /// generated per frame drawn (1 for 2x, at most what the GPU says),
+        /// the interface recomposed over them when `ui` is given (guide
+        /// §6.6: the scene and the interface interpolated apart, so the
+        /// interface does not move with the scene). Off with `hudless` None (the setting off, a modal's blur, a
         /// resize to come), for a frame DLSS did not draw, for a window
         /// under the smallest size it takes, and at a size its status was
         /// not OK at; `keep` keeps the feature's memory through an off of a
@@ -5775,6 +5818,7 @@ mod imp {
             &mut self,
             encoder: &mut wgpu::CommandEncoder,
             hudless: Option<&wgpu::TextureView>,
+            ui: Option<&wgpu::TextureView>,
             keep: bool,
         ) -> Option<wgpu::CommandBuffer> {
             let token = self.fg_win.token?;
@@ -5803,7 +5847,14 @@ mod imp {
             if let (Some(bad), Some(size)) = (self.fg_win.bad, size)
                 && bad != size
             {
-                self.fg_win.bad = None;
+                (self.fg_win.bad, self.fg_win.retried) = (None, false);
+            }
+            // (a status of a moment, such as a present Streamline could not
+            // make as the window started, must not keep it off at that size
+            // until the window is resized: tried once more)
+            if self.fg_win.bad.is_some() && super::fg_retry_due(self.fg_win.bad_since, self.fg_win.retried, std::time::Instant::now()) {
+                (self.fg_win.bad, self.fg_win.retried) = (None, true);
+                log::info!("DLSS frame generation: tried again at this window size");
             }
             let small = size.is_some_and(|(w, h)| w.min(h) < self.fg_win.min);
             self.fg_win.small = small;
@@ -5818,6 +5869,9 @@ mod imp {
                 })(),
                 _ => None,
             };
+            // the interface alone, with the rest only
+            let ui = ui.filter(|_| tagged.is_some());
+            let mut ui_tagged = ui.and_then(|ui| resource(ui, &self.adapter, false));
             if tagged.is_some()
                 && let (Some(hudless), Some([depth, motion])) = (hudless, &self.fg_win.inputs)
             {
@@ -5828,18 +5882,27 @@ mod imp {
                         state: wgpu::TextureUses::RESOURCE,
                     }
                 }
-                encoder.transition_resources(std::iter::empty(), [read(hudless), read(depth), read(motion)].into_iter());
+                encoder.transition_resources(
+                    std::iter::empty(),
+                    [read(hudless), read(depth), read(motion)]
+                        .into_iter()
+                        .chain(ui.filter(|_| ui_tagged.is_some()).map(read)),
+                );
             }
             let on = tagged.is_some();
             let frames = match self.fg_win.max {
                 0 => 1,
                 max => fg_frames().min(max),
             };
-            let options = sl::DlssgOptions::new(
+            let apart = on && ui_tagged.is_some();
+            let mut options = sl::DlssgOptions::new(
                 if on { sl::dlssg_mode::ON } else { sl::dlssg_mode::OFF },
                 frames,
                 if on || keep { sl::DLSSG_RETAIN_RESOURCES_WHEN_OFF } else { 0 },
             );
+            if apart {
+                options.enable_user_interface_recomposition = sl::TRUE;
+            }
             let extent = |(width, height): (u32, u32)| sl::Extent {
                 top: 0,
                 left: 0,
@@ -5858,7 +5921,9 @@ mod imp {
             // valid until the present (frame generation's own, written by
             // nothing until the next frame's copies, which go after the
             // present), and the Dlss keeps them until its last present
-            // (`retire`); no copy is asked, so `own` stays empty
+            // (`retire`), the renderer the window's two (dlss_fg.rs
+            // `Interface`, through `after_streamline`); no copy is asked,
+            // so `own` stays empty
             let r = with_started(lib, &self.device, &self.lost, false, |st| unsafe {
                 if st.start != self.start {
                     return None;
@@ -5867,11 +5932,14 @@ mod imp {
                     let cmd = e.ok_or("not a Vulkan encoder")?.raw_handle();
                     let f = lib.dlssg()?;
                     if let (Some([hudless, depth, motion]), Some(display)) = (&mut tagged, display) {
-                        let tags = [
+                        let mut tags = vec![
                             sl::ResourceTag::new(hudless, sl::buffer::HUDLESS_COLOR, display).until_present(),
                             sl::ResourceTag::new(depth, sl::buffer::DEPTH, render).until_present(),
                             sl::ResourceTag::new(motion, sl::buffer::MOTION_VECTORS, render).until_present(),
                         ];
+                        if let Some(ui) = &mut ui_tagged {
+                            tags.push(sl::ResourceTag::new(ui, sl::buffer::UI_COLOR_AND_ALPHA, display).until_present());
+                        }
                         sl::check((lib.set_tag_for_frame)(
                             token as sl::FrameToken,
                             &handle,
@@ -5888,7 +5956,17 @@ mod imp {
             match r {
                 Some(Ok(())) => {
                     if on && self.fg_win.asked == 0 {
-                        log::info!("DLSS frame generation: on, {} frame(s) generated per frame drawn", frames);
+                        log::info!(
+                            "DLSS frame generation: on, {} frame(s) generated per frame drawn, {}",
+                            frames,
+                            if apart {
+                                "the interface tagged apart and recomposed"
+                            } else if ui.is_some() {
+                                "the interface in the scene (its image could not be tagged)"
+                            } else {
+                                "the interface in the scene (AURORA_DLSS_FG_UI=0)"
+                            }
+                        );
                     } else if !on && self.fg_win.asked != 0 {
                         log::info!("DLSS frame generation: off for now");
                     }
@@ -6079,12 +6157,28 @@ mod imp {
             self.fg_win.status = Some(state.status);
             // (DLSS-G guide §14.3: "If not, disable DLSS-G"; three presents
             // in a row, so one of a moment, as Reflex starts, does not keep
-            // it off)
-            self.fg_win.bad_run = if state.status == 0 { 0 } else { self.fg_win.bad_run + 1 };
+            // it off). Asked off by the next frame's `fg_present`, not here:
+            // options set again after the present fall on the frame already
+            // presented (Streamline: "Repeated slDLSSGSetOptions() call")
+            (self.fg_win.bad_run, self.fg_win.ok_run) = if state.status == 0 {
+                (0, self.fg_win.ok_run.saturating_add(1))
+            } else {
+                (self.fg_win.bad_run + 1, 0)
+            };
+            if self.fg_win.ok_run >= super::FG_OK_RUN {
+                self.fg_win.retried = false;
+            }
             if self.fg_win.bad_run >= 3 {
-                log::warn!("DLSS frame generation: off at this window size, on again at another");
+                if self.fg_win.retried {
+                    log::warn!("DLSS frame generation: off at this window size, on again at another");
+                } else {
+                    log::warn!(
+                        "DLSS frame generation: off at this window size, tried again in {} s or at another size",
+                        super::FG_RETRY.as_secs()
+                    );
+                }
                 (self.fg_win.bad, self.fg_win.bad_run) = (self.fg_win.size, 0);
-                self.fg_off();
+                self.fg_win.bad_since = Some(std::time::Instant::now());
             }
         }
 
@@ -6305,6 +6399,10 @@ mod imp {
         false
     }
 
+    pub(crate) fn fg_unavailable() -> Option<crate::DlssFgUnavailable> {
+        None
+    }
+
     pub(crate) fn set_fg_at_start(_: bool) {}
 
     pub(crate) fn fg_restart(_: bool) -> bool {
@@ -6507,7 +6605,13 @@ mod imp {
         }
 
         #[cfg(windows)]
-        pub fn fg_present(&mut self, _: &mut wgpu::CommandEncoder, _: Option<&wgpu::TextureView>, _: bool) -> Option<wgpu::CommandBuffer> {
+        pub fn fg_present(
+            &mut self,
+            _: &mut wgpu::CommandEncoder,
+            _: Option<&wgpu::TextureView>,
+            _: Option<&wgpu::TextureView>,
+            _: bool,
+        ) -> Option<wgpu::CommandBuffer> {
             match self.0 {}
         }
 
@@ -6562,9 +6666,30 @@ pub(crate) fn after_streamline<T: Send + 'static>(queue: &wgpu::Queue, held: T) 
     queue.on_submitted_work_done(move || drop(held));
 }
 
+/// Windows' frame generation, turned off at a window size by statuses other
+/// than OK: tried once more at that size after this long, so a status of a
+/// moment (a present Streamline could not make as the window started) does
+/// not keep it off until the window is resized.
+#[cfg_attr(not(all(feature = "dlss", windows)), allow(dead_code, reason = "Windows' frame generation only"))]
+const FG_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Presents in a row read OK after which a size that fails again is given
+/// its one try again ([`FG_RETRY`]) anew: about ten seconds of frames.
+#[cfg_attr(not(all(feature = "dlss", windows)), allow(dead_code, reason = "Windows' frame generation only"))]
+const FG_OK_RUN: u32 = 600;
+
+/// Whether a size frame generation was turned off at (`since`) is tried
+/// again `now`: once, [`FG_RETRY`] later. A size that fails after that try
+/// stays off until the window takes another (DLSS-G guide §14.3: on in an
+/// invalid state, it paints the frame pink).
+#[cfg_attr(not(all(feature = "dlss", windows)), allow(dead_code, reason = "Windows' frame generation only"))]
+fn fg_retry_due(since: Option<std::time::Instant>, retried: bool, now: std::time::Instant) -> bool {
+    !retried && since.is_some_and(|since| now.saturating_duration_since(since) >= FG_RETRY)
+}
+
 pub(crate) use imp::{
-    Dlss, closing, fg_ready, fg_restart, fg_wanted, folder_named, instance, left_behind, optimal_size, refused_here, refused_memory,
-    request_device, resizing, retry, retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on, rr_refused_here, rr_retry,
+    Dlss, closing, fg_ready, fg_restart, fg_unavailable, fg_wanted, folder_named, instance, left_behind, optimal_size, refused_here,
+    refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on, rr_refused_here, rr_retry,
     rr_targets_refused, rr_wanted, set_fg_at_start, snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, support,
     support_on, wanted,
 };
@@ -6574,6 +6699,26 @@ pub(crate) use imp::{Presenter, pause_presenter, update};
 pub(crate) use imp::{forget_instance, xr_entry};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) use imp::{opened_for_xr, opening_device, xr_device_extensions, xr_instance_extensions};
+
+/// What Preferences says of Streamline's no to frame generation, `code`
+/// (an `sl::Result`, `name` its name): the reasons the user can act on
+/// (Windows' GPU scheduling or version, the driver, the DLSS folder), the
+/// card, or the answer itself (DLSS-G guide, *Checking DLSS-G's support*).
+#[cfg_attr(
+    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+    allow(dead_code, reason = "builds with DLSS only")
+)]
+fn unavailable_of(code: i32, name: &'static str) -> crate::DlssFgUnavailable {
+    use crate::DlssFgUnavailable as U;
+    match code {
+        2 => U::DriverOutOfDate,    // eErrorDriverOutOfDate
+        3 => U::WindowsOutOfDate,   // eErrorOSOutOfDate
+        4 => U::GpuSchedulingOff,   // eErrorOSDisabledHWS
+        7 | 32 => U::Card,          // eErrorAdapterNotSupported, eErrorFeatureNotSupported
+        31 | 34 => U::FilesMissing, // eErrorFeatureMissing, eErrorFeatureFailedToLoad
+        _ => U::Other(name),
+    }
+}
 
 /// The sl-ngx commit this viewer speaks to (Linux): `SL_NGX_COMMIT` in
 /// scripts/dlss-setup.sh, which a test keeps the same. Its library is
@@ -6601,7 +6746,37 @@ pub(crate) fn render_size(display: (u32, u32), ratio: f32) -> (u32, u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Answers, SL_NGX_COMMIT, lock_within, refused, render_size};
+    use super::{Answers, FG_RETRY, SL_NGX_COMMIT, fg_retry_due, lock_within, refused, render_size, unavailable_of};
+    use crate::DlssFgUnavailable as U;
+
+    #[test]
+    fn streamlines_no_to_frame_generation_names_what_the_user_can_change() {
+        // the codes are sl::Result's (sl_result.h), in its order
+        assert_eq!(unavailable_of(4, "eErrorOSDisabledHWS"), U::GpuSchedulingOff);
+        assert_eq!(unavailable_of(3, "eErrorOSOutOfDate"), U::WindowsOutOfDate);
+        assert_eq!(unavailable_of(2, "eErrorDriverOutOfDate"), U::DriverOutOfDate);
+        assert_eq!(unavailable_of(31, "eErrorFeatureMissing"), U::FilesMissing);
+        assert_eq!(unavailable_of(34, "eErrorFeatureFailedToLoad"), U::FilesMissing);
+        assert_eq!(unavailable_of(7, "eErrorAdapterNotSupported"), U::Card);
+        assert_eq!(unavailable_of(32, "eErrorFeatureNotSupported"), U::Card);
+        // the rest are named as Streamline answered
+        assert_eq!(unavailable_of(14, "eErrorReflexAPI"), U::Other("eErrorReflexAPI"));
+    }
+
+    #[test]
+    fn a_size_frame_generation_turned_off_at_is_tried_once_more() {
+        let since = Instant::now();
+        // not before the wait, and only with a time it was turned off at
+        assert!(!fg_retry_due(Some(since), false, since));
+        assert!(!fg_retry_due(Some(since), false, since + FG_RETRY - Duration::from_millis(1)));
+        assert!(!fg_retry_due(None, false, since + FG_RETRY));
+        // once the wait is over
+        assert!(fg_retry_due(Some(since), false, since + FG_RETRY));
+        // never a second time: it stays off there until another size
+        assert!(!fg_retry_due(Some(since), true, since + FG_RETRY * 100));
+        // a clock read before the time set does not try it
+        assert!(!fg_retry_due(Some(since + FG_RETRY), false, since));
+    }
 
     #[test]
     fn the_viewer_and_the_setup_script_name_one_sl_ngx() {

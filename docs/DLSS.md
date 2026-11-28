@@ -333,18 +333,26 @@ Reflex keeping input latency down. Not yet run on Windows.
   restart tells. Turned off while it runs, it stops at once; the proxy goes
   at the next restart.
 - **What it is given.** For each frame DLSS draws: the depth and motion
-  DLSS reads, copied by the viewer before DLSS runs, and the window's image
-  before the interface (a copy of it, in the window's format), all three
-  tagged valid until the present, so Streamline copies none of them. The
-  interface itself is not given, so in a generated frame it is moved with
-  the scene behind it where they differ.
+  DLSS reads, copied by the viewer before DLSS runs, the window's image
+  before the interface (a copy of it, in the window's format), and the
+  interface alone (Streamline's "UI colour and alpha": the frame as shown
+  where it differs from the image before the interface, opaque, transparent
+  elsewhere, as the Linux frames mix them), all four tagged valid until the
+  present, so Streamline copies none of them. With the interface given,
+  Streamline's interface recomposition is on: the scene and the interface
+  are interpolated apart and the interface laid over the generated frame,
+  so it does not move with the scene. `AURORA_DLSS_FG_UI=0` leaves the
+  interface out, as before, for a comparison: Streamline then takes it from
+  the difference itself, and moved it with the scene.
 - **Off for a frame** DLSS did not draw, under a modal's blur, and before
   the window's size or vsync changes (NVIDIA's guide: not while the
   swapchain is made again): the swapchain is made again once a present has
   asked it off, or after three frames, or at once when the window gives no
   image, asked off first. Off too in a window under the smallest size it
-  takes, and after three presents in a row whose status is not `ok`, until
-  the window takes another size. Off as DLSS goes (another anti-aliasing,
+  takes, and after three presents in a row whose status is not `ok`: tried
+  once more 2 seconds later (a present Streamline could not make as the
+  window started must not keep it off), then off until the window takes
+  another size. Off as DLSS goes (another anti-aliasing,
   another model), its memory let go.
 - **Vsync is not applied** while it runs: NVIDIA supports vsync with frame
   generation on Direct3D 12 only. The frame rate limit stays in effect, and
@@ -358,6 +366,10 @@ Reflex keeping input latency down. Not yet run on Windows.
   start; `DLSS frame generation: on` when it is first asked for; then at the
   first present with it, each 600th and at each change, its status (`ok`,
   or what Streamline refused) and the frames presented per frame drawn.
+- **Not available.** Preferences says why under the setting when Streamline
+  said why: GPU scheduling off, Windows too old, an old driver, or frame
+  generation's files missing from the DLSS folder (`eErrorFeatureMissing`:
+  run `dlss-setup.ps1` again); any other answer by name.
 - Other windows of the viewer that present (a window sent outside it) go
   through Streamline's proxy too; only the main window is given frame
   generation.
