@@ -20154,6 +20154,7 @@ impl App {
                     demo_toolbar = Some(t);
                 }
                 let synthetic_toolbar = demo_toolbar.is_some();
+                let fp_bars = self.fp_keep_bars();
                 // a web page, a media face or the Director with the keyboard
                 // got the native keys: their history, not the interface's
                 let history_keys = self.media.focus.is_none() && !self.web_has_focus() && !self.director_has_keys();
