@@ -992,6 +992,70 @@ fn rlva_is_explicitly_opt_in_and_disable_releases_everything() {
 }
 
 #[test]
+fn rlva_live_toggle_cleans_locks_camera_environment_and_queued_work_before_restart() {
+    use super::switch::{Notice, Switch};
+    let mut world = parity_demo_world();
+    let item = worn_attachment(&mut world, 0x726c76616c697665, 1);
+    let index = world.worn_attachment(&item).expect("worn chest attachment");
+    let mut switch = Switch::new(true);
+    switch.follow(true, false);
+    let native = crate::camera::CameraSettings::default();
+    let mut preferences = preferences::Preferences::default();
+    let now = Instant::now();
+    for cycle in 0..3 {
+        world.rlva_configure(switch.running());
+        preferences.allow_ooc = cycle % 2 == 0;
+        world.rlva_startup(startup::Phase::Started, &preferences, now);
+        assert_eq!(world.rlva.preferences.allow_ooc, preferences.allow_ooc, "fresh startup preferences");
+        command(&mut world.rlva, A, "@version=123");
+        command(
+            &mut world.rlva,
+            A,
+            "@fly=n,unsit=n,remattach:chest=n,setenv=n,setcam_fovmin:1.1=n,sitground=force,setcam_mode:mouselook=force",
+        );
+        world.rlva_sync_environment_lock();
+        assert!(world.rlva.has("fly") && world.rlva.has("unsit"));
+        assert!(world.rlva_locked_attachment(index));
+        assert!(world.eep.rlva_locked && world.rlva.environment.is_some());
+        assert!(!world.rlva.pending.is_empty());
+        assert!(!world.rlva.viewer.is_empty());
+        assert!(!world.rlva.out.is_empty());
+        let mut fov = native.fov;
+        world.rlva.track_fov_limits(&mut fov);
+        fov = 2.0;
+
+        assert_eq!(switch.follow(false, false), Some(Notice::DisabledNow));
+        world.rlva_configure(switch.running());
+        world.rlva_startup(startup::Phase::Started, &preferences, now);
+        world.rlva_sync_environment_lock();
+        assert!(!world.rlva.enabled());
+        assert!(world.rlva.restrictions().is_empty());
+        assert!(!world.rlva_locked_attachment(index));
+        assert!(!world.eep.rlva_locked && world.rlva.environment.is_none());
+        assert!(world.rlva.pending.is_empty() && world.rlva.viewer.is_empty() && world.rlva.out.is_empty());
+        assert_eq!(world.rlva.camera_settings(&native, 1.0), native);
+        assert!(world.rlva.track_fov_limits(&mut fov));
+        assert_eq!(fov, native.fov, "the user's lens is restored on release");
+        assert!(
+            !world.rlva.receive(&chat("@fly=n,sitground=force,version=123")),
+            "commands while off are not retained"
+        );
+
+        assert_eq!(switch.follow(true, false), Some(Notice::EnabledNow));
+        world.rlva_configure(switch.running());
+        assert!(world.rlva.enabled());
+        assert!(world.rlva.restrictions().is_empty());
+        assert!(world.rlva.pending.is_empty() && world.rlva.viewer.is_empty() && world.rlva.out.is_empty());
+        command(&mut world.rlva, B, "@jump=n");
+        assert!(world.rlva.has("jump"), "new commands work without another login");
+        assert!(!world.rlva.has("fly"), "old restrictions do not return");
+        assert_eq!(switch.follow(true, false), None);
+        world.rlva_configure(switch.running());
+        assert!(world.rlva.has("jump"), "an unchanged preference does not reset the runtime");
+    }
+}
+
+#[test]
 fn rlva_only_object_owner_say_can_add_restrictions() {
     let mut r = enabled();
     for (source, kind) in [

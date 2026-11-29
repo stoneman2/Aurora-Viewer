@@ -4,14 +4,16 @@ The `rlva` task implements the Legacy Viewer's RLVa 2.4.2 command families,
 targeting RLV protocol 3.4.3, referenced by issue #687. Human grid validation
 is pending. Preferences > RLVa > Enable RLVa is
 off by default, including settings written before the option existed.
-RLVa starts when a login starts with it on, and once it runs it never stops
-before the viewer quits, as in the Legacy Viewer (RlvHandler::setEnabled at
-STATE_LOGIN_CLEANUP, RlvSettings::onChangedSettingMain;
-`world/rlva/switch.rs`, #1866): turning it off shows "RLVa will be disabled
-after you restart" and the restrictions stay for the whole session. On the
-login screen, before RLVa has started, the switch applies at once both ways;
-turning it on during a session waits for the next login. Starting with it
-off releases all restrictions and discards queued commands.
+This personal `custom-build` deliberately supports a live toggle, unlike the
+Legacy Viewer's restart-only policy (#1866). RLVa starts at login when enabled;
+changing the preference during a session stops or starts it immediately.
+Stopping uses the existing runtime cleanup to release restrictions and discard
+pending commands, replies and forced actions; camera/environment controls and
+attachment locks are released by their normal update paths. Completed actions
+are not undone. Starting again accepts new commands with a fresh runtime and
+startup preferences, without restoring old restrictions or replaying commands
+received while off. Controllers may need to resend their restrictions. Before
+the first login, the switch sets the choice for that login.
 The preference persists; object locks never do. The native next-login flag
 persists separately by avatar UUID after tploc or a locked sitting session,
 forcing the last position while RLVa remains enabled. It initially defaults
@@ -26,11 +28,10 @@ Legacy Viewer (originally LGPL 2.1, Kitty Barnett). The upstream
 script authors; the command lists below describe this branch specifically.
 
 The rule is the Legacy Viewer's behaviour, neither stricter nor looser, with
-two exceptions: a control the Legacy Viewer does not have follows the
+three exceptions in this personal build: RLVa can be toggled during a session;
+a control the Legacy Viewer does not have follows the
 restriction of its nearest neighbour, and an asset id is never shown where
-the creators' permission rule hides it. (RLVa could be turned off during a
-session until #1866; it now waits for the next start, as in the Legacy
-Viewer.)
+the creators' permission rule hides it.
 
 ## Current command families
 

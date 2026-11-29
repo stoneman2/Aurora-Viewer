@@ -168,24 +168,23 @@ impl App {
         matches!(self.screen, super::Screen::Login) && !self.login_form.busy
     }
 
-    /// The preference, followed: once RLVa runs, a change applies at the
-    /// next start of the viewer, with the Legacy Viewer's alert
-    /// (RlvSettings::onChangedSettingMain; world/rlva/switch.rs). The login
-    /// screen has no alerts: the Preferences page says it there.
+    /// Custom-build live toggle. The world's existing configure path drops
+    /// rules and pending work; the rest of update_rlva releases their effects.
     fn rlva_follow_switch(&mut self) {
         let can_enable = self.rlva_can_enable();
-        if let Some(notice) = self.rlva_switch.follow(self.settings.rlva_enabled, can_enable) {
+        let notice = self.rlva_switch.follow(self.settings.rlva_enabled, can_enable);
+        self.world.rlva_configure(self.rlva_switch.running());
+        if let Some(notice) = notice {
             log::info!("RLVa preference changed: {notice:?}");
-            if let Some(text) = notice.text().filter(|_| self.in_world()) {
+            if self.in_world() {
                 self.world.notifications.push(
                     crate::world::notifications::Kind::Alert,
                     aurora_i18n::tr!("rlva-toggle-title"),
-                    text,
+                    notice.text(),
                     crate::world::notifications::Data::None,
                 );
             }
         }
-        self.world.rlva_configure(self.rlva_switch.running());
     }
 
     pub(super) fn update_rlva(&mut self) {
@@ -199,7 +198,7 @@ impl App {
         self.rlva_follow_switch();
         let phase = self.rlva_phase();
         self.world.rlva_startup(phase, &self.settings.rlva, Instant::now());
-        // RLVa not running (a demo's stand-in for the next start) drops the
+        // RLVa stopped by the live toggle drops the
         // open @list / @except questions; the IM queries option does not: it
         // only stops new ones (RlvHandler::processIMQuery), and a question
         // already shown still answers (RlvHandler::onIMQueryListResponse)
@@ -982,19 +981,35 @@ impl App {
                 self.world.agent.seated
             );
         }
-        // the user turns RLVa off in the session: the alert, and the
-        // restrictions held until the next start
-        if mode == "restart" && self.frame_count == 760 {
+        // The live preference switch; keep the old scenario name for captures.
+        if matches!(mode.as_str(), "restart" | "live-toggle") && self.frame_count == 760 {
             self.settings.rlva_enabled = false;
         }
-        if mode == "restart" && self.frame_count == 800 {
+        if matches!(mode.as_str(), "restart" | "live-toggle") && self.frame_count == 800 {
             log::info!(
-                "RLVa demo: switched off in session, running={}, restrictions kept={}",
+                "RLVa demo: switched off in session, running={}, restrictions remaining={}",
                 self.rlva_switch.running(),
                 self.world.rlva.has("fly") && self.world.rlva.has("sendchat")
             );
         }
-        // the next start with RLVa off, in the same session
+        if mode == "live-toggle" {
+            match self.frame_count {
+                820 => self.rlva_demo_message("@fly=n,sitground=force".to_owned()),
+                840 | 980 => self.settings.rlva_enabled = true,
+                880 | 1000 => self.rlva_demo_message("@jump=n".to_owned()),
+                940 => self.settings.rlva_enabled = false,
+                900 | 960 | 1040 => log::info!(
+                    "RLVa live toggle demo: frame={}, running={}, fly={}, jump={}, pending={}",
+                    self.frame_count,
+                    self.rlva_switch.running(),
+                    self.world.rlva.has("fly"),
+                    self.world.rlva.has("jump"),
+                    self.world.rlva.pending.len()
+                ),
+                _ => {}
+            }
+        }
+        // Direct demo disable, using the same runtime cleanup as the live toggle.
         if (mode == "released" || mode.ends_with("-released")) && self.frame_count == 760 {
             self.rlva_demo_switch(false);
             log::info!(
@@ -1005,7 +1020,6 @@ impl App {
     }
 
     /// A demo turns RLVa on or off at once, the preference with it: it
-    /// stands for the next start of the viewer (world/rlva/switch.rs). The
     /// demo never saves the settings.
     pub(super) fn rlva_demo_switch(&mut self, on: bool) {
         self.settings.rlva_enabled = on;
