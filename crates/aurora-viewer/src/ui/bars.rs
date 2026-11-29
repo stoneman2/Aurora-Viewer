@@ -177,8 +177,8 @@ pub enum BarAction {
     TeleportSavedPlace(HistoryItem),
     /// Communicate > Online status changed.
     SetStatus(crate::world::status::StatusModes),
-    /// Open the chat preferences (automatic responses).
-    ChatPrefs,
+    /// Open Preferences on the auto-reply texts.
+    AutoReplyPrefs,
     /// Me > Profile.
     MyProfile,
     /// The toolbar's Profile: our profile, or closed when it is shown
@@ -301,6 +301,10 @@ pub struct StatusInfo<'a> {
     pub maturity: &'a str,
     pub position: glam::Vec3,
     pub fps: f32,
+    /// While DLSS frame generation shows frames: the frames shown and the
+    /// frames drawn a second (aurora_render::dlss_fg_status). The bars then
+    /// show the frames shown, marked FG, and their hover both.
+    pub fg_rates: Option<(f32, f32)>,
     pub flying: bool,
     pub seated: bool,
     /// The clouds are paused (Pause clouds) while the photo window is
@@ -862,7 +866,7 @@ fn status_menu(ui: &mut egui::Ui, p: &Palette, status: crate::world::status::Sta
     });
     menu::separator(ui, p);
     if menu::command(ui, p, "ui-bars-auto-reply-messages").item("settings-filled", aurora_i18n::tr!("ui-bars-auto-reply-messages")) {
-        *action = BarAction::ChatPrefs;
+        *action = BarAction::AutoReplyPrefs;
         return;
     }
     if c {
@@ -986,7 +990,7 @@ fn status_menu_body(ui: &mut egui::Ui, p: &Palette, status: crate::world::status
         }
         menu::separator(ui, p);
         if menu::item(ui, p, "settings-filled", aurora_i18n::tr!("ui-bars-auto-reply-messages")) {
-            sub = BarAction::ChatPrefs;
+            sub = BarAction::AutoReplyPrefs;
         }
         if !matches!(sub, BarAction::None) {
             *action = sub;
@@ -2784,15 +2788,20 @@ pub fn top_bars(
                             action = BarAction::SetStatus(super::notifications::bell_dnd_toggled(st.status));
                         }
                     }
-                    let fps_col = if st.fps >= 50.0 {
+                    let shown_fps = islands::shown_fps(st);
+                    let fps_col = if shown_fps >= 50.0 {
                         p.teal
-                    } else if st.fps >= 25.0 {
+                    } else if shown_fps >= 25.0 {
                         p.amber
                     } else {
                         p.danger
                     };
+                    // frame generation's tag follows the frames shown
+                    if st.fg_rates.is_some() {
+                        super::perf::fg_tag(ui, p, 12.0, fps_col);
+                    }
                     // a click opens (or closes) the performance window
-                    let fps = steady_label(ui, "fps", islands::fps_text(st.fps), fps_col, egui::Sense::click())
+                    let fps = steady_label(ui, "fps", islands::fps_readout(st), fps_col, egui::Sense::click())
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
                     graphics::hover(&fps, p, st, &mut action);
                     if fps.clicked() {

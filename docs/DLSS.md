@@ -225,14 +225,17 @@ update*, above) and a second queue in the graphics family.
 the frame's end the generated frame is presented in the window image
 acquired at the frame's start, then the drawn one in a second. It has no
 Reflex. It runs until the setting is next turned off, except while the
-second camera holds the window: the presenter starts once it closes.
+second camera holds the window: the presenter starts once it closes. A
+presenter that stalled (a frame's images not given back within a second)
+is tried once more 5 seconds later; a second stall keeps the fallback.
 
-**Under the switch**, while it runs, Preferences says what shows the frames
-(the presenter, or the fallback and why), whether Reflex is on, and the
-mode with the frames shown per second against the frames drawn: the
-viewer's own frame rate counts only the drawn ones. The shown frames are
-the ones presented: the viewer does not turn on present timing, so they
-are not the ones the screen showed.
+**Under the switch**, while it runs, a line in Preferences says what shows
+the frames (the presenter, or the fallback and why), and Reflex when it is
+not running. The top bar counts the frames shown, marked FG, with both
+rates in its hover; the Resource monitor counts the frames drawn, with the
+frames shown beside them. The shown frames are the ones presented: the
+viewer does not turn on present timing, so they are not the ones the
+screen showed.
 
 sl-ngx's presenter runs on Wayland; on X11 frame generation presents the
 fallback way, and Preferences says why.
@@ -256,7 +259,8 @@ DLSS frees its resources (DLSS turned off, or the viewer closed).
 
 It needs sl-ngx with frame generation (NGX's `FrameGeneration` feature,
 and on Linux its presenter, in sl-ngx since `5b0dd82`; `scripts/dlss-setup.sh`
-builds `494eb3b`, the presenter with its review fixes, and the viewer builds
+builds `9d4aa47`, the presenter with its review fixes and its pace before
+the input (`AURORA_FG_PACING`, docs/TESTING.md), and the viewer builds
 it again at start after an update), the SDK's
 `libnvidia-ngx-dlssg.so.*` beside it, and a card and driver NGX offers it on:
 Streamline is asked when DLSS starts, and the choice is greyed while it is
@@ -354,8 +358,10 @@ Reflex keeping input latency down. Not yet run on Windows.
   window started must not keep it off), then off until the window takes
   another size. Off as DLSS goes (another anti-aliasing,
   another model), its memory let go.
-- **Vsync is not applied** while it runs: NVIDIA supports vsync with frame
-  generation on Direct3D 12 only. The frame rate limit stays in effect, and
+- **Vsync is not applied** while it is on: NVIDIA supports vsync with frame
+  generation on Direct3D 12 only (DLSS-G guide §22.5), so the window
+  presents in the vsync-off mode until it is turned off, the window is
+  behind, or DLSS goes. The frame rate limit stays in effect, and
   limits the frames drawn.
 - **Needs** an RTX 40 or 50 card, Windows 10 20H1 or later, and
   hardware-accelerated GPU scheduling on (Windows' Graphics settings).

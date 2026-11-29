@@ -111,6 +111,7 @@ mod rlva;
 mod rt_flags_tests;
 mod rt_gi_counts;
 mod rt_gi_probes;
+mod rt_levels;
 mod rt_light_changes;
 mod rt_shadows;
 pub mod second_view;

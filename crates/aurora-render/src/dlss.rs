@@ -1391,6 +1391,26 @@ mod sl {
             pub resume: unsafe extern "C" fn(*mut c_void),
             pub destroy: unsafe extern "C" fn(*mut c_void),
             pub get_stats: unsafe extern "C" fn(*mut c_void, *mut Stats) -> vk::Result,
+            /// The pace before the input (`slngxPresenterPace`) and its
+            /// numbers; None from an sl-ngx built before them.
+            pub pace: Option<unsafe extern "C" fn(*mut c_void, u32, u64) -> vk::Result>,
+            pub get_pace: Option<unsafe extern "C" fn(*mut c_void, *mut PaceStats) -> vk::Result>,
+        }
+
+        /// `SLNGX_PACE_VERSION`
+        pub const PACE_VERSION: u32 = 1;
+
+        /// `SlngxPresenterPaceStats`
+        #[repr(C)]
+        #[derive(Clone, Copy, Default, Debug)]
+        pub struct PaceStats {
+            pub version: u32,
+            pub pacing: u32,
+            pub queued_ms: f32,
+            pub idle_ms: f32,
+            pub ready_wait_ms: f32,
+            pub paced_frames: u64,
+            pub pace_timeouts: u64,
         }
     }
 
@@ -1552,7 +1572,14 @@ mod sl {
                         resume: as_fn(symbol(handle, c"slngxPresenterResume"))?,
                         destroy: as_fn(symbol(handle, c"slngxPresenterDestroy"))?,
                         get_stats: as_fn(symbol(handle, c"slngxPresenterGetStats"))?,
+                        pace: as_fn(symbol(handle, c"slngxPresenterPace")),
+                        get_pace: as_fn(symbol(handle, c"slngxPresenterGetPace")),
                     };
+                    if fns.pace.is_none() {
+                        log::info!(
+                            "DLSS: this {SHIM} has no pace: frames read their input a presenter period early (rebuild it with {SETUP})"
+                        );
+                    }
                     Some(fns)
                 })()
                 .or_else(|| {
@@ -2433,6 +2460,12 @@ mod imp {
     /// `slShutdown`, when `slInit` is in effect: the next call that needs
     /// the library initialises it again ([`ensure_init`]). Under the lock.
     fn shut_down(lib: &sl::Lib) {
+        // Windows: not under a sleep of the main thread's
+        #[cfg(windows)]
+        if INITED.load(Ordering::Relaxed) && !win_sleep_stop() {
+            log::error!("DLSS: Reflex's sleep has not returned after {END_WAIT:?}: Streamline is left started");
+            return;
+        }
         if INITED.swap(false, Ordering::Relaxed) {
             // SAFETY: as sl.h declares it, under the lock
             if let Err(e) = sl::check(unsafe { (lib.shutdown)() }) {
@@ -3606,12 +3639,189 @@ mod imp {
         held.as_mut().map(f)
     }
 
+    fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Linux: Reflex's sleep for the main thread ([`reflex_sleep`]): the
+    /// function sl-ngx gave and the last token of its presenter, left by
+    /// [`Presenter::begin`] while the presenter runs Reflex, None
+    /// otherwise.
+    #[cfg(target_os = "linux")]
+    static SLEEP: Mutex<Option<(unsafe extern "C" fn(sl::FrameToken) -> i32, usize)>> = Mutex::new(None);
+
+    /// Linux: what failed in the main thread's sleep, for the presenter's
+    /// next frame, where Reflex then stops ([`Presenter::begin`]).
+    #[cfg(target_os = "linux")]
+    static SLEEP_FAILED: Mutex<Option<String>> = Mutex::new(None);
+
+    /// Linux, frame generation by sl-ngx's presenter with Reflex: Reflex's
+    /// sleep, on the main thread once a frame is handed over and before the
+    /// next one reads its input, Reflex's place for it (the simulation's
+    /// start; on the render thread it came after the input was read, and
+    /// added to its latency). False when the presenter runs no Reflex.
+    ///
+    /// Outside Streamline's lock, the one call of the presenter's made
+    /// there: slReflexSleep is thread safe (sl_reflex.h), sl-ngx waits
+    /// outside its own locks, and the presenter's destruction waits for a
+    /// sleep under way (at most 200 ms where the driver never signals), so
+    /// the render thread's calls for the frame before do not queue behind
+    /// the sleep.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn reflex_sleep() -> bool {
+        let Some((sleep, token)) = *lock(&SLEEP) else {
+            return false;
+        };
+        // SAFETY: the function sl-ngx gave for slReflexSleep, from the
+        // library that is never closed (`sl::lib`); the token one it
+        // issued, kept in its ring for some frames (its sleep reads none:
+        // it is the swapchain's)
+        if let Err(e) = sl::check(unsafe { sleep(token as sl::FrameToken) }) {
+            *lock(&SLEEP) = None;
+            *lock(&SLEEP_FAILED) = Some(format!("slReflexSleep: {e}"));
+        }
+        true
+    }
+
+    /// Windows: Reflex's sleep for the main thread ([`win_reflex_sleep`]):
+    /// Streamline's token and sleep functions, left by [`Dlss::fg_begin`]
+    /// while frame generation runs, and the main thread's calls under way,
+    /// which [`shut_down`] waits for before slShutdown.
+    #[cfg(windows)]
+    struct WinSleep {
+        fns: Option<(
+            unsafe extern "C" fn(*mut sl::FrameToken, *const u32) -> i32,
+            unsafe extern "C" fn(sl::FrameToken) -> i32,
+        )>,
+        busy: u32,
+    }
+
+    #[cfg(windows)]
+    static WIN_SLEEP: Mutex<WinSleep> = Mutex::new(WinSleep { fns: None, busy: 0 });
+    #[cfg(windows)]
+    static WIN_SLEEP_DONE: std::sync::Condvar = std::sync::Condvar::new();
+
+    /// Windows: what failed in the main thread's sleep, for the next
+    /// [`Dlss::fg_begin`], where frame generation then reports it.
+    #[cfg(windows)]
+    static WIN_SLEEP_FAILED: Mutex<Option<String>> = Mutex::new(None);
+
+    /// Windows, frame generation by Streamline: Reflex's sleep, on the main
+    /// thread before the frame `frame` (its packet's index) reads its
+    /// input, Reflex's place for it (the simulation's start); on the
+    /// render thread, at the frame's start, it came after the input was
+    /// read and added to its latency. The token is asked with `frame` as
+    /// its value, as [`Dlss::fg_begin`] asks it again for the markers:
+    /// both name one frame. False when frame generation is not running.
+    ///
+    /// Outside Streamline's lock: slGetNewFrameToken and slReflexSleep are
+    /// thread safe (sl.h, sl_reflex.h), and [`shut_down`] waits for a call
+    /// under way, so the render thread's calls for the frame before do not
+    /// queue behind the sleep.
+    #[cfg(windows)]
+    pub(crate) fn win_reflex_sleep(frame: u32) -> bool {
+        let (token_of, sleep) = {
+            let mut held = lock(&WIN_SLEEP);
+            let Some(fns) = held.fns else {
+                return false;
+            };
+            held.busy += 1;
+            fns
+        };
+        let mut token: sl::FrameToken = std::ptr::null_mut();
+        // SAFETY: the functions Streamline gave, while slInit is in effect
+        // (`shut_down` waits for `busy`); `token` and `frame` live through
+        // the calls, the token is the library's own
+        let r = sl::check(unsafe { token_of(&mut token, &frame) })
+            .map_err(|e| format!("slGetNewFrameToken: {e}"))
+            .and_then(|()| sl::check(unsafe { sleep(token) }).map_err(|e| format!("slReflexSleep: {e}")));
+        let mut held = lock(&WIN_SLEEP);
+        held.busy -= 1;
+        if let Err(e) = r {
+            held.fns = None;
+            *lock(&WIN_SLEEP_FAILED) = Some(e);
+        }
+        drop(held);
+        WIN_SLEEP_DONE.notify_all();
+        true
+    }
+
+    /// Windows: the main thread sleeps no more, once a sleep under way has
+    /// returned (within [`END_WAIT`]); false when one has not.
+    #[cfg(windows)]
+    fn win_sleep_stop() -> bool {
+        let mut held = lock(&WIN_SLEEP);
+        held.fns = None;
+        WIN_SLEEP_DONE
+            .wait_timeout_while(held, END_WAIT, |h| h.busy > 0)
+            .is_ok_and(|(h, _)| h.busy == 0)
+    }
+
+    /// Linux: the presenter's pace for the main thread ([`present_pace`]):
+    /// the function sl-ngx gave and its presenter, left by
+    /// [`Presenter::begin`] while the presenter runs, None otherwise and
+    /// with AURORA_FG_PACING=0.
+    #[cfg(target_os = "linux")]
+    static PACE: Mutex<Option<(unsafe extern "C" fn(*mut std::ffi::c_void, u32, u64) -> vk::Result, usize)>> = Mutex::new(None);
+
+    /// The longest the main thread waits on the presenter's pace; sl-ngx
+    /// holds it to 2.5 of its frame intervals.
+    #[cfg(target_os = "linux")]
+    const PACE_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
+    /// AURORA_FG_PACING=0: no pace before the input (for an A/B).
+    #[cfg(target_os = "linux")]
+    fn fg_pacing() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| {
+            let on = std::env::var("AURORA_FG_PACING").map_or(true, |v| v.trim() != "0");
+            if !on {
+                log::info!("DLSS frame generation: AURORA_FG_PACING=0: no pace before the input");
+            }
+            on
+        })
+    }
+
+    /// Linux, frame generation by sl-ngx's presenter: the presenter's pace,
+    /// on the main thread before the frame `frame` reads its input. When
+    /// the viewer renders faster than the presenter shows, each hand-over
+    /// waited for the presenter to take the frame before it, after the
+    /// input was read: about one presenter period of latency. Here the
+    /// wait comes first, until the presenter has taken `frame - 1`, and
+    /// the hand-over finds its queue empty.
+    ///
+    /// sl-ngx decides when: only while frames queue and it neither idles
+    /// nor waits on the GPU (a GPU-bound or slower viewer waits here at
+    /// most in short turns while frames still queue), at most [`PACE_WAIT`], and its pause, a lost device and its
+    /// destruction release the wait (its gSleepers, as for Reflex's sleep;
+    /// a presenter it no longer has answers at once). False when there is
+    /// no pace to call.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn present_pace(frame: u32) -> bool {
+        let Some((pace, raw)) = *lock(&PACE) else {
+            return false;
+        };
+        // SAFETY: the function sl-ngx gave for slngxPresenterPace, from the
+        // library that is never closed (`sl::lib`); sl-ngx compares the
+        // handle with its live presenter before using it
+        let r = unsafe { pace(raw as *mut std::ffi::c_void, frame, PACE_WAIT.as_nanos() as u64) };
+        if r != vk::Result::SUCCESS && r != vk::Result::TIMEOUT {
+            // (a presenter gone or failed: the next one publishes again)
+            let mut held = lock(&PACE);
+            if held.is_some_and(|(_, r)| r == raw) {
+                *held = None;
+            }
+        }
+        true
+    }
+
     /// Linux: sl-ngx's presenter of frame generation on the window's
     /// surface (`sl::present`), with the two timelines its frames are
     /// handed over by: `ready`, signalled on the viewer's queue once a
     /// frame's images are written, and `released`, signalled by the
-    /// presenter once it has read them. Every call is made under
-    /// Streamline's lock, for the start it was made on: slShutdown, and
+    /// presenter once it has read them. Every call but Reflex's sleep
+    /// ([`reflex_sleep`]) is made under Streamline's lock, for the start
+    /// it was made on: slShutdown, and
     /// slSetVulkanInfo with another device, end the presenter under that
     /// lock, after which its handle is never called again ([`Presenter::call`]).
     #[cfg(target_os = "linux")]
@@ -3636,6 +3846,9 @@ mod imp {
         reflex_wanted: bool,
         /// destroyed, its timelines with it ([`Presenter::end`])
         ended: bool,
+        /// an end refused (Streamline's lock not had): said once, tried
+        /// again by the next `end`
+        end_refused: bool,
         /// this frame's token, from [`Presenter::begin`], and its value
         token: Option<(usize, u32)>,
         /// a Reflex or PCL call failed: said once, then they stop
@@ -3782,6 +3995,7 @@ mod imp {
                 reflex,
                 reflex_wanted,
                 ended: false,
+                end_refused: false,
                 token: None,
                 latency_failed: false,
             })
@@ -3810,12 +4024,21 @@ mod imp {
             self.latency_failed || (self.reflex_wanted && !self.reflex)
         }
 
-        /// The frame's start, before its input is read: its token, with
-        /// `index` as its value, Reflex's sleep, and the PCL markers up to
-        /// the submit's start. The token is the frame's for DLSS too
-        /// ([`Presenter::token`]).
+        /// The frame's start on the render thread: its token, with `index`
+        /// as its value, and the PCL markers up to the submit's start. The
+        /// token is the frame's for DLSS too ([`Presenter::token`]).
+        ///
+        /// Reflex's sleep is not here: this frame's input was read on the
+        /// main thread before the frame was handed over, so a sleep here
+        /// added to its latency instead of taking from it. Reflex's
+        /// function and the token are left for the main thread, which
+        /// sleeps before it reads the next frame's input
+        /// ([`reflex_sleep`]); a sleep that failed there stops Reflex here.
         pub(crate) fn begin(&mut self, index: u64) {
             self.token = None;
+            if let Some(e) = lock(&SLEEP_FAILED).take() {
+                self.latency_error(&e);
+            }
             let lib = self.lib;
             let frame = index as u32;
             let reflex = self.reflex();
@@ -3829,20 +4052,38 @@ mod imp {
                 Some((|| {
                     let mut token: sl::FrameToken = std::ptr::null_mut();
                     sl::check((lib.new_frame_token)(&mut token, &frame)).map_err(|e| format!("slGetNewFrameToken: {e}"))?;
+                    let mut sleep = None;
                     if reflex {
                         let f = lib.latency()?;
-                        sl::check((f.reflex_sleep)(token)).map_err(|e| format!("slReflexSleep: {e}"))?;
                         for marker in [sl::pcl::SIMULATION_START, sl::pcl::SIMULATION_END, sl::pcl::RENDER_SUBMIT_START] {
                             sl::check((f.pcl_set_marker)(marker, token)).map_err(|e| format!("slPCLSetMarker({marker}): {e}"))?;
                         }
+                        sleep = Some(f.reflex_sleep);
                     }
-                    Ok::<_, String>(token as usize)
+                    Ok::<_, String>((token as usize, sleep))
                 })())
             })
             .flatten();
+            // (the pace, for the main thread, while this presenter takes
+            // frames on its start)
+            *lock(&PACE) = self
+                .lib
+                .presenter
+                .as_ref()
+                .and_then(|fns| fns.pace)
+                .filter(|_| fg_pacing() && !self.ended && matches!(r, Some(Ok(_))))
+                .map(|f| (f, self.raw));
+            let mut left = lock(&SLEEP);
+            *left = None;
             match r {
-                Some(Ok(token)) => self.token = Some((token, frame)),
-                Some(Err(e)) => self.latency_error(&e),
+                Some(Ok((token, sleep))) => {
+                    self.token = Some((token, frame));
+                    *left = sleep.map(|f| (f, token));
+                }
+                Some(Err(e)) => {
+                    drop(left);
+                    self.latency_error(&e);
+                }
                 None => {}
             }
         }
@@ -4004,6 +4245,19 @@ mod imp {
             let r = self.call(|fns, raw| unsafe { (fns.get_stats)(raw, &mut stats) })?;
             (r == vk::Result::SUCCESS).then_some(stats)
         }
+
+        /// The pace's numbers ([`present_pace`]), None without it or once
+        /// the presenter is gone.
+        pub(crate) fn pace_stats(&self) -> Option<sl::present::PaceStats> {
+            let mut stats = sl::present::PaceStats {
+                version: sl::present::PACE_VERSION,
+                ..Default::default()
+            };
+            // SAFETY: under the lock, the presenter live on its start;
+            // `stats` lives through the call
+            let r = self.call(|fns, raw| fns.get_pace.map(|f| unsafe { f(raw, &mut stats) }))??;
+            (r == vk::Result::SUCCESS).then_some(stats)
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -4014,11 +4268,16 @@ mod imp {
         /// of `ready`. False when Streamline's lock could not be had: the
         /// presenter is left running, to the start's end, and with it its
         /// timelines and every image it took, which the caller must then
-        /// leave too (and the window's surface may stay its swapchain's).
+        /// leave too (and the window's surface may stay its swapchain's),
+        /// until an `end` that has it.
         pub(crate) fn end(&mut self) -> bool {
             if std::mem::replace(&mut self.ended, true) {
                 return true;
             }
+            // (the main thread sleeps no more for this presenter; a sleep
+            // under way is waited for by its destruction, sl-ngx's gSleepers)
+            *lock(&SLEEP) = None;
+            *lock(&PACE) = None;
             if let Some(mut held) = super::lock_within(&STARTED, END_WAIT) {
                 if let Some(st) = held.as_mut().filter(|st| st.start == self.start && st.presenter == Some(self.raw)) {
                     st.presenter = None;
@@ -4030,7 +4289,12 @@ mod imp {
                     }
                 }
             } else {
-                log::error!("DLSS frame generation: Streamline still busy: the presenter, its timelines and images are left to it");
+                if !std::mem::replace(&mut self.end_refused, true) {
+                    log::error!(
+                        "DLSS frame generation: Streamline still busy: the presenter, its timelines and images are left to it until it is had"
+                    );
+                }
+                self.ended = false;
                 return false;
             }
             let semaphores = [self.ready];
@@ -5699,8 +5963,9 @@ mod imp {
         }
 
         /// Windows' frame generation, at the frame's start (renderer.rs,
-        /// before the window image is acquired): the frame's token,
-        /// Reflex's sleep, and the PCL markers up to the submit's start.
+        /// before the window image is acquired): the frame's token, with
+        /// `index` (its packet's) as its value, and the PCL markers up to
+        /// the submit's start.
         /// Linux: this frame's token from sl-ngx's presenter
         /// ([`Presenter::token`]), for `evaluate`, or None without one.
         #[cfg(target_os = "linux")]
@@ -5711,13 +5976,25 @@ mod imp {
         /// Every frame while Streamline has frame generation loaded
         /// ([`fg_ready`]), on or off: its markers name the frame each
         /// present shows, and `evaluate` uses the token.
+        ///
+        /// Reflex's sleep is not here: this frame's input was read on the
+        /// main thread before the frame was handed over, so a sleep here
+        /// added to its latency. Streamline's functions are left for the
+        /// main thread, which sleeps before it reads the next frame's
+        /// input ([`win_reflex_sleep`]); a sleep that failed there is
+        /// reported here.
         #[cfg(windows)]
-        pub fn fg_begin(&mut self) {
+        pub fn fg_begin(&mut self, index: u64) {
             self.fg_win.token = None;
+            if let Some(e) = lock(&WIN_SLEEP_FAILED).take() {
+                self.fg_failed(&e);
+            }
             if !fg_ready() || !self.on() || self.lost.get() {
+                lock(&WIN_SLEEP).fns = None;
                 return;
             }
             let lib = self.lib;
+            let frame = index as u32;
             // SAFETY: under the lock, for the start that made the viewport;
             // the token is the library's own, kept by it for some frames
             let r = with_started(lib, &self.device, &self.lost, false, |st| unsafe {
@@ -5727,18 +6004,25 @@ mod imp {
                 Some((|| {
                     let f = lib.dlssg()?;
                     let mut token: sl::FrameToken = std::ptr::null_mut();
-                    sl::check((lib.new_frame_token)(&mut token, std::ptr::null())).map_err(|e| format!("slGetNewFrameToken: {e}"))?;
-                    sl::check((f.reflex_sleep)(token)).map_err(|e| format!("slReflexSleep: {e}"))?;
+                    sl::check((lib.new_frame_token)(&mut token, &frame)).map_err(|e| format!("slGetNewFrameToken: {e}"))?;
                     for marker in [sl::pcl::SIMULATION_START, sl::pcl::SIMULATION_END, sl::pcl::RENDER_SUBMIT_START] {
                         sl::check((f.pcl_set_marker)(marker, token)).map_err(|e| format!("slPCLSetMarker({marker}): {e}"))?;
                     }
-                    Ok::<_, String>(token as usize)
+                    Ok::<_, String>((token as usize, f.reflex_sleep))
                 })())
             })
             .flatten();
+            let mut left = lock(&WIN_SLEEP);
+            left.fns = None;
             match r {
-                Some(Ok(token)) => self.fg_win.token = Some(token),
-                Some(Err(e)) => self.fg_failed(&e),
+                Some(Ok((token, sleep))) => {
+                    self.fg_win.token = Some(token);
+                    left.fns = Some((lib.new_frame_token, sleep));
+                }
+                Some(Err(e)) => {
+                    drop(left);
+                    self.fg_failed(&e);
+                }
                 None => {}
             }
         }
@@ -6600,7 +6884,7 @@ mod imp {
         }
 
         #[cfg(windows)]
-        pub fn fg_begin(&mut self) {
+        pub fn fg_begin(&mut self, _: u64) {
             match self.0 {}
         }
 
@@ -6687,6 +6971,8 @@ fn fg_retry_due(since: Option<std::time::Instant>, retried: bool, now: std::time
     !retried && since.is_some_and(|since| now.saturating_duration_since(since) >= FG_RETRY)
 }
 
+#[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
+pub(crate) use imp::win_reflex_sleep;
 pub(crate) use imp::{
     Dlss, closing, fg_ready, fg_restart, fg_unavailable, fg_wanted, folder_named, instance, left_behind, optimal_size, refused_here,
     refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on, rr_refused_here, rr_retry,
@@ -6694,7 +6980,7 @@ pub(crate) use imp::{
     support_on, wanted,
 };
 #[cfg(all(feature = "dlss", target_os = "linux"))]
-pub(crate) use imp::{Presenter, pause_presenter, update};
+pub(crate) use imp::{Presenter, pause_presenter, present_pace, reflex_sleep, update};
 #[cfg(windows)]
 pub(crate) use imp::{forget_instance, xr_entry};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -6725,7 +7011,7 @@ fn unavailable_of(code: i32, name: &'static str) -> crate::DlssFgUnavailable {
 /// `libsl_ngx.<first 12 digits>.so` in the DLSS folder, loaded before the
 /// plain `libsl_ngx.so`, and built at start when missing ([`update`]).
 #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]
-pub(crate) const SL_NGX_COMMIT: &str = "494eb3bed1622573b94bcc252aaad23d904cf945";
+pub(crate) const SL_NGX_COMMIT: &str = "9d4aa47441b81b8e07059cc18ab71071345ff0a2";
 
 /// `libsl_ngx.<commit>.so`: [`SL_NGX_COMMIT`]'s library.
 #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]
