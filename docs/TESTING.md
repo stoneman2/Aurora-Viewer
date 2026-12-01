@@ -7203,6 +7203,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_SUITCASE=1` | The question before a Hypergrid teleport that leaves worn items behind |
 | `AURORA_DEMO_QUICKPREFS=1` | Opens the Quick preferences window (toolbar `quickprefs`) |
 | `AURORA_DEMO_PHOTOTOOLS=env\|light\|dof\|general[:photo]` | Opens the Phototools window (toolbar `phototools`) on a tab, with `:photo` the photo window too |
+| `AURORA_DEMO_CLIENT_LIGHTS=pinned\|follow\|chase\|orbit\|all` | Opens Client Lights with a session-only lamp in the chosen mode, or one of each |
 | `AURORA_DEMO_DEBUG_SETTINGS=1`, `warning` or `<search>` | Opens the Debug Settings window (toolbar `settings_debug`) |
 | `AURORA_DEMO_BUY_CURRENCY=<mode>` | Demo balance and "Buy L$" window |
 | `AURORA_DEMO_CURRENCY=<symbol>` | An OpenSim grid's own money symbol (KC, OS$…) shown in place of L$ |
@@ -7706,6 +7707,18 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   switch. A value the setting's type refuses (`update_mode` = `x`) shows the
   reason and changes nothing. Look for the star on a changed setting, and for
   no login, service key or text holding a UUID anywhere in the list.
+- **`AURORA_DEMO_CLIENT_LIGHTS=pinned|follow|chase|orbit|all`**: opens World ›
+  Client Lights with one lamp, or four colored lamps in `all`. Select a marker
+  and drag the existing move arrows/planes; Escape restores the drag. Numeric
+  placement adjusts a pinned position, follow/chase offset, or orbit radius,
+  height and phase. Check color, intensity, radius, falloff, all four modes,
+  yaw-relative offsets and negative orbit speed. Hide handles or close the
+  window: illumination stays; reopen from World or the toolbar catalogue.
+  Compare photos with handles shown/hidden (the photo has neither). Test a
+  small nearby-light budget and zero, with world projectors also present;
+  client lamps have priority but never exceed the total. With RT supported,
+  check moving shadows and bounce lighting, and deleting a lit lamp. No
+  settings change is required by the scenario; logout clears every lamp.
 - **`AURORA_DEMO_PHOTOTOOLS=env|light|dof|general[:photo]`**: opens Phototools
   at the first frame, as the toolbar's button does, on the Environment tab
   (`env`, also the default), Light, Depth of field & glow (`dof`) or General;

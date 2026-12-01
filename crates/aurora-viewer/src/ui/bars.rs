@@ -1794,6 +1794,9 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         ) {
             super::widgets::toggle_floater(ui.ctx(), super::phototools::WINDOW, &mut panels.phototools);
         }
+        if menu::command(ui, p, "client-lights-title").item("bulb-filled", aurora_i18n::tr!("client-lights-title")) {
+            super::widgets::toggle_floater(ui.ctx(), super::client_lights::WINDOW, &mut panels.client_lights);
+        }
         // the Director (camera tracks and films), Aurora's own, beside the
         // photo: it was only on the toolbar
         if menu::command(ui, p, "toolbar-command-director").item("movie", aurora_i18n::tr!("toolbar-command-director")) {
@@ -3208,6 +3211,7 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
         "beacons" => toggle(super::beacons::WINDOW, &mut panels.beacons),
         // Floater.Toggle phototools
         "phototools" => toggle(super::phototools::WINDOW, &mut panels.phototools),
+        "client_lights" => toggle(super::client_lights::WINDOW, &mut panels.client_lights),
         // Floater.Toggle quickprefs
         "quickprefs" => toggle(super::quick_prefs::WINDOW, &mut panels.quick_prefs),
         "graphics_preferences" => return BarAction::GraphicsPreferences,
@@ -3347,6 +3351,7 @@ fn command_active(cmd: &str, panels: &Panels, flying: bool, seated: bool, mousel
         "snapshot" => panels.snapshot,
         "beacons" => panels.beacons,
         "phototools" => panels.phototools,
+        "client_lights" => panels.client_lights,
         "quickprefs" => panels.quick_prefs,
         "director" => panels.director,
         "second_camera" => panels.second_camera,
@@ -5343,6 +5348,7 @@ mod tests {
             ("destinations", super::super::destinations::WINDOW, |p| p.destinations),
             ("beacons", super::super::beacons::WINDOW, |p| p.beacons),
             ("phototools", super::super::phototools::WINDOW, |p| p.phototools),
+            ("client_lights", super::super::client_lights::WINDOW, |p| p.client_lights),
             ("quickprefs", super::super::quick_prefs::WINDOW, |p| p.quick_prefs),
             ("director", super::super::director::WINDOW, |p| p.director),
             ("second_camera", super::super::second_camera::WINDOW, |p| p.second_camera),

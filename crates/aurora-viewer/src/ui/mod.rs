@@ -52,6 +52,7 @@ pub mod camera_position;
 pub mod chat;
 pub mod chat_bubbles;
 pub mod click_away_focus;
+pub mod client_lights;
 pub mod close_key;
 pub mod color_picker;
 pub mod colors;
@@ -290,6 +291,7 @@ pub struct Panels {
     pub destinations: bool,
     /// "Phototools" (toolbar `phototools`).
     pub phototools: bool,
+    pub client_lights: bool,
     /// "Quick preferences" (toolbar `quickprefs`).
     pub quick_prefs: bool,
     /// The Director (toolbar `director`): its window and its timeline.
@@ -392,6 +394,7 @@ impl Panels {
             avatar_welcome: false,
             destinations: false,
             phototools: false,
+            client_lights: false,
             quick_prefs: false,
             director: false,
             second_camera: false,
