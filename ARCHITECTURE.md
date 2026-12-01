@@ -1,5 +1,16 @@
 # Aurora Viewer architecture
 
+`client_lights.rs` owns session-only lamps in global metres: pinned, avatar
+follow, exponential chase and orbit. `app/client_lights.rs` updates them once
+per world frame and snaps followers after travel; no scene object or simulator
+command is created. `ui/client_lights.rs` uses the shared `ik_edit::gizmo` move
+handles, numeric placement and a themed floater, also available over the photo
+viewfinder. Handles remain UI-only. `scene/lights.rs` merges explicit client
+lamps before selection within the shared nearby-light budget, before projector
+shadow indices are assigned. `aurora_render::LightSource` separates CPU motion
+identity from emitting-object identity; client shadows skip no geometry and
+use the existing GPU uniforms and lighting passes. Logout clears the lamps.
+
 `ui/toolbar/native_context.rs` scopes native toolbar widgets while their context
 menus render. The shared menu popup appends one final Customize interface entry
 inside that scope; ordinary world/window menus do not acquire it. A queued target

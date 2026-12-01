@@ -274,6 +274,7 @@ mod photo_gaze;
 pub(crate) use gpu_stall::withdraw_all as withdraw_gpu_notices;
 mod autotune;
 mod avatar_align;
+mod client_lights;
 mod debug_settings;
 mod draw_stepping;
 mod graphics_start;
@@ -1156,6 +1157,9 @@ pub struct App {
     /// Phototools (the toolbar's `phototools`).
     phototools_ui: ui::phototools::PhototoolsUi,
     phototools_demo_done: bool,
+    client_lights: crate::client_lights::Lights,
+    client_lights_ui: ui::client_lights::Editor,
+    client_lights_demo_done: bool,
     /// Quick preferences (the toolbar's `quickprefs`).
     quick_prefs_ui: ui::quick_prefs::QuickPrefsUi,
     quick_prefs_demo_done: bool,
@@ -2512,6 +2516,9 @@ impl App {
             debug_settings_demo_done: false,
             phototools_ui: Default::default(),
             phototools_demo_done: false,
+            client_lights: Default::default(),
+            client_lights_ui: Default::default(),
+            client_lights_demo_done: false,
             quick_prefs_ui: Default::default(),
             quick_prefs_demo_done: false,
             director: Default::default(),
@@ -4209,6 +4216,9 @@ impl App {
         self.reset_avatar_health();
         self.avatar_reloads = Default::default();
         self.interactions = Default::default();
+        self.client_lights_ui.cancel(&mut self.client_lights);
+        self.client_lights.clear();
+        self.panels.client_lights = false;
         self.screen = Screen::Login;
         // (the next session starts in the default mode: asked again there)
         self.interest_list = Default::default();
@@ -5158,9 +5168,13 @@ impl App {
                 self.restore_local_environment();
             }
             NetEvent::TeleportLocal { .. } | NetEvent::TeleportStarted { .. } => {
+                self.client_lights_ui.cancel(&mut self.client_lights);
+                self.client_lights.snap = true;
                 self.vr_rebase_after_travel();
             }
             NetEvent::TeleportFinished { .. } => {
+                self.client_lights_ui.cancel(&mut self.client_lights);
+                self.client_lights.snap = true;
                 self.vr_rebase_after_travel();
                 self.stop_local_typing();
                 // (TeleportFinish is the arrival in another region)
@@ -13831,6 +13845,11 @@ impl App {
             );
             t_part = Instant::now();
         }
+        let client_lights = if in_world {
+            self.update_client_lights(world_dt)
+        } else {
+            Vec::new()
+        };
         let (lights, spot_shadows) = if in_world && studio_view.is_none() {
             let view = crate::scene::lights::LightView {
                 eye: self.camera.position,
@@ -13848,10 +13867,11 @@ impl App {
                 others_attached_lights: self.settings.others_attached_lights,
                 max_lights: self.settings.local_light_count as usize,
             };
-            self.scene.local_lights(&self.world, &mut gfx.renderer, &view)
+            self.scene.local_lights(&self.world, &mut gfx.renderer, &view, &client_lights)
         } else {
             (Vec::new(), [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS])
         };
+        self.client_lights.note_active(&lights);
         t_part = self.scene.parts.lap(Part::ParamsLights, t_part);
         let probes = if in_world && studio_view.is_none() {
             let slots = gfx.renderer.fitted_probe_slots(self.settings.probe_count.clamp(8, 256));
@@ -20163,6 +20183,7 @@ impl App {
                     self.poser_consent_ui(&ctx, &p, true);
                     // Phototools stays over it too, as Personal Lighting does
                     self.phototools_over_photo(&ctx, &p);
+                    self.client_lights_window(&ctx, &p, projector, true);
                     // Personal Lighting, opened from the light panel, stays
                     // over it too: the photo's light refined without leaving
                     if self.panels.personal_lighting {
@@ -23340,6 +23361,7 @@ impl App {
                 let quick_actions = self.quick_prefs_window(&ctx, &p, &mut lighting);
                 // and Phototools'
                 let phototools_actions = self.phototools_window(&ctx, &p, &mut lighting);
+                self.client_lights_window(&ctx, &p, projector, false);
                 // so does the Director's
                 let director_actions = self.director_window(&ctx, &p, &mut lighting);
                 self.debug_settings_window(&ctx, &p);
@@ -27502,6 +27524,7 @@ impl ApplicationHandler for App {
                     if pressed
                         && code == KeyCode::Escape
                         && (self.build.ui.color_picker.is_open()
+                            || self.client_lights.held.is_some()
                             || self.script_editors.color_open()
                             || eyedropper
                             || self.texture_pipette()

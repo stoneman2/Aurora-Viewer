@@ -2326,9 +2326,9 @@ struct Lights {
     /// Last frame's lights: the same list keeps last frame's choices.
     listed: Vec<TracedLightU>,
     /// Where each light was last frame, by what it shines from
-    /// (`PointLight::source_id`): how far it moved shortens its shadows'
+    /// (`PointLight::source`): how far it moved shortens its shadows'
     /// history.
-    places: HashMap<u32, glam::Vec3>,
+    places: HashMap<crate::LightSource, glam::Vec3>,
     /// The lamps that came, went or changed: the history lets go there.
     changes: crate::rt_light_changes::LightChanges,
     timer: Option<Timer>,
@@ -5410,7 +5410,7 @@ impl Lights {
 }
 
 /// The object a light shines from as rt_common.wgsl `shadows_but` compares
-/// it with a face's (`CullFace::object` plus one, `PointLight::source_id`):
+/// it with a face's (`CullFace::object` plus one, `PointLight::source`):
 /// a float, exact up to 2^24 objects; 0 (none) beyond.
 fn emitter_key(source_id: u32) -> f32 {
     if source_id < 1 << 24 { source_id as f32 } else { 0.0 }
@@ -5524,16 +5524,20 @@ pub(crate) fn traced_count(tuning: crate::RtTuning) -> usize {
 /// where each was last frame, then where it is. A projector whose shadows
 /// are off is listed (the lights keep their place) but never drawn
 /// (`source.y` 2, rt_lights.wgsl `light_target`).
-fn traced_lights(lights: &[crate::types::PointLight], places: &mut HashMap<u32, glam::Vec3>, tuning: crate::RtTuning) -> Vec<TracedLightU> {
+fn traced_lights(
+    lights: &[crate::types::PointLight],
+    places: &mut HashMap<crate::LightSource, glam::Vec3>,
+    tuning: crate::RtTuning,
+) -> Vec<TracedLightU> {
     let before = std::mem::take(places);
     lights
         .iter()
         .take(traced_count(tuning))
         .map(|l| {
             let mut moved = 0.0;
-            if l.source_id != 0 {
-                moved = before.get(&l.source_id).map_or(0.0, |was| was.distance(l.position));
-                places.insert(l.source_id, l.position);
+            if l.source.tracked() {
+                moved = before.get(&l.source).map_or(0.0, |was| was.distance(l.position));
+                places.insert(l.source, l.position);
             }
             TracedLightU {
                 pos_radius: l.position.extend(l.radius).to_array(),
@@ -5546,7 +5550,7 @@ fn traced_lights(lights: &[crate::types::PointLight], places: &mut HashMap<u32, 
                         (true, false) => 2.0,
                     },
                     if moved.is_finite() { moved } else { 0.0 },
-                    emitter_key(l.source_id),
+                    emitter_key(l.source.object_id()),
                 ],
                 beam: l.projector.map_or([[0.0; 4]; 4], |p| p.matrix.to_cols_array_2d()),
                 apex: l.projector.map_or([0.0; 4], |p| p.origin.extend(0.0).to_array()),
@@ -8310,7 +8314,7 @@ mod tests {
             falloff: 0.5,
             projector: None,
             source_radius: 0.2,
-            source_id: id,
+            source: crate::LightSource::Object(id),
         };
         let mut places = HashMap::new();
         // a light seen for the first time has not moved
@@ -8328,6 +8332,28 @@ mod tests {
         assert_eq!([first[0].source[3], first[1].source[3]], [7.0, 0.0]);
         assert_eq!(emitter_key((1 << 24) - 1), 16_777_215.0);
         assert_eq!(emitter_key(1 << 24), 0.0);
+    }
+
+    #[test]
+    fn client_lights_rt_motion_is_distinct_from_objects_and_skips_no_geometry() {
+        let mut local = crate::types::PointLight {
+            position: glam::Vec3::ZERO,
+            radius: 5.0,
+            color: glam::Vec3::ONE,
+            falloff: 0.5,
+            projector: None,
+            source_radius: 0.0,
+            source: crate::LightSource::Client(1),
+        };
+        let mut object = local;
+        object.source = crate::LightSource::Object(1);
+        let mut places = HashMap::new();
+        traced_lights(&[local, object], &mut places, crate::RtTuning::default());
+        local.position.x = 0.25;
+        object.position.y = 0.5;
+        let next = traced_lights(&[object, local], &mut places, crate::RtTuning::default());
+        assert_eq!([next[0].source[2], next[1].source[2]], [0.5, 0.25]);
+        assert_eq!([next[0].source[3], next[1].source[3]], [1.0, 0.0]);
     }
 
     #[test]
@@ -8349,7 +8375,7 @@ mod tests {
             falloff: 0.5,
             projector,
             source_radius: 0.4,
-            source_id: 3,
+            source: crate::LightSource::Object(3),
         };
         let listed = traced_lights(&[light(Some(beam)), light(None)], &mut HashMap::new(), crate::RtTuning::default());
         // the projector: flagged, its frustum's matrix and apex as the

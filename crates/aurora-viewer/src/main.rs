@@ -40,6 +40,7 @@ mod cache_key;
 mod cache_location;
 mod camera;
 mod cli;
+mod client_lights;
 mod cmdline;
 mod colorblind;
 mod crash;

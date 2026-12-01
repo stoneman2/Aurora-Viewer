@@ -38,7 +38,7 @@ use uuid::Uuid;
 
 /// Size of the frame's light list (`MAX_LIGHTS` of the shaders), and the
 /// top of Preferences › Graphics › "Maximum nearby lights".
-pub(crate) const MAX_LIGHTS: usize = 64;
+pub(crate) const MAX_LIGHTS: usize = aurora_render::MAX_POINT_LIGHTS;
 /// Pixels asked of a projected texture: LL keeps it at full size while its
 /// light is drawn; the beam of a light spreads it over whole walls.
 const PROJECTED_PIXELS: f32 = 512.0;
@@ -72,6 +72,8 @@ pub struct LightView {
 /// A light that may enter the frame's list.
 #[derive(Debug, Clone, Copy)]
 struct Candidate {
+    /// Explicit session lamps get the first slots, within the same budget.
+    client: bool,
     /// Its sphere reaches the main view's frustum.
     in_view: bool,
     /// From the camera to its sphere (calc_light_dist).
@@ -106,7 +108,15 @@ fn gives_light(color: [f32; 4], radius: f32) -> bool {
 /// the nearest that are seen rather than one behind the camera.
 fn select(lights: &mut Vec<Candidate>, max: usize) {
     // (unstable: a stable sort allocates a buffer as long as the list)
-    lights.sort_unstable_by(|a, b| b.in_view.cmp(&a.in_view).then(a.dist.total_cmp(&b.dist)).then(a.idx.cmp(&b.idx)));
+    lights.sort_unstable_by(|a, b| {
+        b.client.cmp(&a.client).then_with(|| {
+            if a.client {
+                a.light.source.cmp(&b.light.source)
+            } else {
+                b.in_view.cmp(&a.in_view).then(a.dist.total_cmp(&b.dist)).then(a.idx.cmp(&b.idx))
+            }
+        })
+    });
     lights.truncate(max.min(MAX_LIGHTS));
 }
 
@@ -233,6 +243,7 @@ impl Scene {
         world: &World,
         renderer: &mut Renderer,
         view: &LightView,
+        clients: &[PointLight],
     ) -> (Vec<PointLight>, [Option<SpotShadow>; MAX_PROJECTOR_SHADOWS]) {
         let eye = view.eye;
         let now = Instant::now();
@@ -298,6 +309,7 @@ impl Scene {
             // times 3.25 for the PBR punctual intensity (multiPointLightF)
             let color = Vec3::new(l.color[0], l.color[1], l.color[2]) * l.color[3] * 3.25;
             lights.push(Candidate {
+                client: false,
                 in_view: view.frustum.sphere_visible(position, radius),
                 dist,
                 idx,
@@ -308,10 +320,25 @@ impl Scene {
                     falloff: l.falloff * 0.5,
                     projector,
                     source_radius: o.visual_scale().length() * 0.5,
-                    source_id: u32::try_from(idx + 1).unwrap_or(0),
+                    source: aurora_render::LightSource::Object(u32::try_from(idx + 1).unwrap_or(0)),
                 },
                 texture,
             });
+        }
+        for (idx, light) in clients.iter().enumerate() {
+            let dist = light_dist(light.position, light.radius, eye);
+            if dist < view.range && light.position.is_finite() && light.radius.is_finite() && light.color.is_finite() {
+                lights.push(Candidate {
+                    client: true,
+                    in_view: view.frustum.sphere_visible(light.position, light.radius),
+                    dist,
+                    // Client lights have no object or projector. This index
+                    // is only a tie-breaker, never an ObjectStore lookup.
+                    idx,
+                    light: *light,
+                    texture: None,
+                });
+            }
         }
         select(&mut lights, view.max_lights);
         for c in &mut lights {
@@ -578,6 +605,7 @@ mod tests {
 
     fn candidate(view: &LightView, idx: usize, position: Vec3, radius: f32) -> Candidate {
         Candidate {
+            client: false,
             in_view: view.frustum.sphere_visible(position, radius * 1.5),
             dist: light_dist(position, radius, view.eye),
             idx,
@@ -588,7 +616,7 @@ mod tests {
                 falloff: 0.0,
                 projector: None,
                 source_radius: 0.0,
-                source_id: 0,
+                source: aurora_render::LightSource::None,
             },
             texture: None,
         }
@@ -648,6 +676,30 @@ mod tests {
         let mut lights = all();
         select(&mut lights, 1000);
         assert_eq!(lights.len(), MAX_LIGHTS);
+    }
+
+    #[test]
+    fn client_lights_share_the_budget_and_keep_stable_order_before_projectors() {
+        let view = camera(Vec3::ZERO, Vec3::X);
+        let mut world = candidate(&view, 1, Vec3::X, 1.0);
+        let mut client = candidate(&view, 0, Vec3::X * 10.0, 5.0);
+        client.client = true;
+        client.light.source = aurora_render::LightSource::Client(7);
+        let mut second = client;
+        second.light.source = aurora_render::LightSource::Client(8);
+        second.dist = 0.0;
+        world.light.projector = Some(Projector::new(Vec3::X, glam::Quat::IDENTITY, Vec3::ONE, 10.0, Vec3::X, 0));
+        let mut lights = vec![world, second, client];
+        select(&mut lights, 3);
+        assert_eq!(
+            lights.iter().map(|c| c.light.source).collect::<Vec<_>>(),
+            [client.light.source, second.light.source, world.light.source]
+        );
+        assert_eq!(lights.iter().position(|c| c.light.projector.is_some()), Some(2));
+        select(&mut lights, 1);
+        assert_eq!(lights[0].light.source, client.light.source);
+        select(&mut lights, 0);
+        assert!(lights.is_empty());
     }
 
     #[test]

@@ -1089,6 +1089,31 @@ pub mod particle_flags {
     pub const RIBBON: u32 = 32;
 }
 
+/// CPU-side identity: a client lamp has motion history without an emitting
+/// scene object whose faces should be skipped by shadow rays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LightSource {
+    None,
+    Object(u32),
+    Client(u64),
+}
+
+/// Point lights held by the frame uniforms and the 64-bit tiled light sets.
+pub const MAX_POINT_LIGHTS: usize = 64;
+
+impl LightSource {
+    pub(crate) fn object_id(self) -> u32 {
+        match self {
+            Self::Object(id) => id,
+            Self::None | Self::Client(_) => 0,
+        }
+    }
+
+    pub(crate) fn tracked(self) -> bool {
+        !matches!(self, Self::None | Self::Object(0))
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct PointLight {
     pub position: Vec3,
@@ -1102,13 +1127,9 @@ pub struct PointLight {
     /// that near the light (its bulb, its lamp's body) does not shadow it in
     /// the traced light (rt_lights.wgsl). 0 for lights of no prim.
     pub source_radius: f32,
-    /// What the light shines from, the same number at every frame, for what
-    /// follows a light from a frame to the next (how far it moved, for the
-    /// history of its traced shadow): its prim's object index plus one, the
-    /// `CullFace::object` of the prim's faces plus one, which its traced
-    /// rays pass (rt_lights.wgsl `light_blocked`). 0 for lights of no prim,
-    /// which stay where they are.
-    pub source_id: u32,
+    /// Stable motion identity. Object values are the prim's index plus one,
+    /// matching `CullFace::object + 1`; client identities skip no geometry.
+    pub source: LightSource,
 }
 
 /// Frustum and texture of a projector (a prim light with a light texture),
