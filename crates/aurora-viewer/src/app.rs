@@ -14868,7 +14868,8 @@ impl App {
                 self.scene
                     .update_land_overlays(&mut gfx.renderer, &self.world, overlays, &self.palette);
                 self.scene.set_first_person(
-                    (self.camera.first_person_view() && studio_view.is_none()).then_some(self.settings.camera.show_avatar_in_mouselook || self.camera.immersive_running()),
+                    (self.camera.first_person_view() && studio_view.is_none())
+                        .then_some(self.settings.camera.show_avatar_in_mouselook || self.camera.immersive_running()),
                 );
                 self.scene.update_portal_clipping(&mut gfx.renderer, &self.world);
                 // (the frame's water clock, as FrameParams::time below)
@@ -15542,7 +15543,8 @@ impl App {
                 others_attached_lights: self.settings.others_attached_lights,
                 max_lights: self.settings.local_light_count as usize,
             };
-            self.scene.local_lights(&self.world, &mut gfx.renderer, &view, &client_lights, &placed)
+            self.scene
+                .local_lights(&self.world, &mut gfx.renderer, &view, &client_lights, &placed)
         } else {
             (Vec::new(), [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS])
         };
@@ -24848,9 +24850,10 @@ impl App {
                 // styles (#491)
                 let aurora = self.notifications_aurora();
                 let dnd = self.world.status.dnd;
+                let full_frame = self.photo_full_frame();
                 self.fp_ui(&ctx, &p);
-                let toasts_hidden = (self.camera.mouselook() && !(self.fp_active() && self.settings.camera.interaction.notifications))
-                    || self.photo_full_frame();
+                let toasts_hidden =
+                    (self.camera.mouselook() && !(self.fp_active() && self.settings.camera.interaction.notifications)) || full_frame;
                 if self.fp_active()
                     && self.settings.camera.interaction.notifications
                     && (self.notif_ui.bell.is_none() || !self.fp_keep_bars())

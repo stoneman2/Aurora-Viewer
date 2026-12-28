@@ -312,13 +312,13 @@ impl App {
                 (Vec3::new(-2.0, 0.5, 3.5), Vec3::splat(1.8)),
             ];
             fp.lights.extend(lights.into_iter().map(|(position, color)| PointLight {
-                    position: view.floor + rotation * position,
-                    color,
-                    radius: 12.0,
-                    falloff: 0.5,
-                    projector: None,
-                    source_radius: 0.0,
-                source_id: 0,
+                position: view.floor + rotation * position,
+                color,
+                radius: 12.0,
+                falloff: 0.5,
+                projector: None,
+                source_radius: 0.0,
+                source: aurora_render::LightSource::None,
             }));
         }
         fp.probes = Default::default();

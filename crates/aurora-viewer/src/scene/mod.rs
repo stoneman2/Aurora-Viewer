@@ -5388,9 +5388,6 @@ impl Scene {
         }
         let wearer = Self::wearer_avatar(world, idx);
         let owner_avatar = wearer.map(|(_, i)| i);
-        let first_person_hidden = self.immersive_attachment_hidden(world, idx);
-        // what its mesh is asked for at: its size on screen, and ours first
-        let rank_radius = sync_plan::mesh_rank_radius(lod_radius, wearer.is_some());
         // Before the skin arrives the mesh might be either rigid or
         // worn. Never select a worn cache entry with its object's size.
         let high = if !hud
@@ -5424,7 +5421,7 @@ impl Scene {
             px: if hud {
                 f32::MAX
             } else {
-                rank_radius / lod_dist.max(0.1) * view.screen_height / view.tan_half_fov.max(1e-6)
+                sync_plan::mesh_rank_pixels(view, pos, radius, lod_radius, lod_dist, wearer.is_some())
             },
             own,
         };
@@ -6361,7 +6358,7 @@ impl Scene {
             let hidden = self.immersive_attachment_hidden(world, idx);
             if self.gpu[idx].first_person_hidden != hidden {
                 self.gpu[idx].first_person_hidden = hidden;
-                renderer.cull.objects.set(idx, self.gpu[idx].cull_object(idx));
+                renderer.cull.objects.set(idx, self.gpu[idx].cull_object(idx, self.anchors.of(idx)));
             }
         }
     }
@@ -11365,6 +11362,7 @@ mod tests {
                     eye_offset: scene.eyes_offset(&world, &owner),
                     rest_eye_offset: scene.rest_eyes_offset(&world, &owner),
                     head_orientation: scene.head_orientation(&owner),
+                    eye_midpoint: scene.eyes_midpoint_offset(&world, &owner),
                     follow_joint_offset: None,
                     head_offset: scene.head_offset(&world, &owner),
                     draw_distance: 128.0,
@@ -11400,6 +11398,7 @@ mod tests {
             eye_offset: None,
             rest_eye_offset: None,
             head_orientation: Some(Quat::from_rotation_z(std::f32::consts::PI)),
+            eye_midpoint: None,
             follow_joint_offset: None,
             head_offset: None,
             draw_distance: 128.0,
@@ -11460,6 +11459,8 @@ mod tests {
             build_mode: false,
             edit_tracking: None,
             eye_offset: Some(eyes),
+            rest_eye_offset: None,
+            head_orientation: None,
             eye_midpoint: scene.eyes_midpoint_offset(&world, &owner),
             follow_joint_offset: None,
             head_offset: Some(head),
@@ -11511,6 +11512,8 @@ mod tests {
             build_mode: false,
             edit_tracking: None,
             eye_offset: scene.eyes_offset(&world, &owner),
+            rest_eye_offset: scene.rest_eyes_offset(&world, &owner),
+            head_orientation: scene.head_orientation(&owner),
             eye_midpoint: scene.eyes_midpoint_offset(&world, &owner),
             follow_joint_offset: scene.joint_offset(&world, &owner, "mHead"),
             head_offset: scene.head_offset(&world, &owner),

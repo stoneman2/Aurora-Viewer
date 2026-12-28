@@ -2953,15 +2953,18 @@ mod tests {
         base.local_pos[rig.pelvis].z += 0.35;
         let offset = Vec3::new(0.5, -0.1, 0.22);
         let mut animation: Animation = swing(&rig).anim.clone().into();
-        animation.joints = vec![aurora_assets::JointMotion {
-            joint_name: "Avatar Center".into(),
-            priority: 4,
-            rot_keys: Vec::new(),
-            pos_keys: vec![aurora_assets::anim::PosKey {
-                time: 0.0,
-                position: offset,
-            }],
-        }];
+        animation.joints = vec![
+            aurora_assets::JointMotion {
+                joint_name: "Avatar Center".into(),
+                priority: 4,
+                rot_keys: Vec::new(),
+                pos_keys: vec![aurora_assets::anim::PosKey {
+                    time: 0.0,
+                    position: offset,
+                }],
+            }
+            .into(),
+        ];
         let motion = Arc::new(BoundAnim::bind(animation, &rig));
         let start = Instant::now();
         let mut controller = Controller::default();
@@ -4241,15 +4244,18 @@ mod tests {
         let mut animation = swing(&rig).anim.clone();
         animation.looping = true;
         animation.ease_in = 0.0;
-        animation.joints = vec![aurora_assets::JointMotion {
-            joint_name: "mHead".into(),
-            priority: 0,
-            rot_keys: vec![aurora_assets::anim::RotKey {
-                time: 0.0,
-                rotation: Quat::from_rotation_z(0.8),
-            }],
-            pos_keys: Vec::new(),
-        }];
+        animation.joints = vec![
+            aurora_assets::JointMotion {
+                joint_name: "mHead".into(),
+                priority: 0,
+                rot_keys: vec![aurora_assets::anim::RotKey {
+                    time: 0.0,
+                    rotation: Quat::from_rotation_z(0.8),
+                }],
+                pos_keys: Vec::new(),
+            }
+            .into(),
+        ];
         let animation = Arc::new(BoundAnim::bind(animation, &rig));
         let now = t0 + Duration::from_secs(3);
         controller.sync(&[signal(Uuid::from_u128(0x101699), 1, now)], now, |_| Some(animation.clone()));

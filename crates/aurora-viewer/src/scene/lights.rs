@@ -34,7 +34,7 @@
 //! studio lights" on, they are the only ones (`LightView::world_lights`).
 
 use super::{CullView, Scene};
-use crate::snapshot::placed_lights::{FrameLight, is_placed, sharpen};
+use crate::snapshot::placed_lights::{FrameLight, is_placed, placed_source_id, sharpen};
 use crate::world::World;
 use aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS;
 use aurora_render::{PointLight, Projector, Renderer, SpotShadow};
@@ -148,7 +148,7 @@ fn placed_idx(idx: usize) -> bool {
 /// The studio lights put before the `lights` kept, over the user's maximum
 /// (`max`) and within the shaders' list: the last lights of the world make
 /// room for them. Their `idx` is no object's: it follows them from a frame to
-/// the next (`PointLight::source_id`).
+/// the next (`PointLight::source`).
 fn select_with_placed(lights: &mut Vec<Candidate>, max: usize, placed: &[FrameLight]) {
     let placed = &placed[..placed.len().min(MAX_LIGHTS)];
     select(lights, max.min(MAX_LIGHTS - placed.len()));
@@ -156,7 +156,7 @@ fn select_with_placed(lights: &mut Vec<Candidate>, max: usize, placed: &[FrameLi
         client: false,
         in_view: true,
         dist: 0.0,
-        idx: usize::MAX - p.light.source_id as usize,
+        idx: usize::MAX - placed_source_id(&p.light).unwrap_or_default() as usize,
         light: p.light,
         texture: p.texture,
     });
@@ -791,7 +791,7 @@ mod tests {
     #[test]
     fn the_worlds_projectors_give_their_maps_back_at_once() {
         let view = camera(Vec3::ZERO, Vec3::X);
-        let spot = usize::MAX - placed(&view, 1, 1)[0].light.source_id as usize;
+        let spot = usize::MAX - placed_source_id(&placed(&view, 1, 1)[0].light).unwrap() as usize;
         assert!(placed_idx(spot) && !placed_idx(0) && !placed_idx(1 << 24));
         let mut slots = SpotShadowSlots {
             lights: vec![Some(3), Some(spot), None, Some(9)],
@@ -855,7 +855,7 @@ mod tests {
             };
             slots.targets(&mut ranked, 2)[..2].to_vec()
         };
-        let spot = Some(usize::MAX - mine[0].light.source_id as usize);
+        let spot = Some(usize::MAX - placed_source_id(&mine[0].light).unwrap() as usize);
         assert_eq!(ranked(&view), [spot, Some(3)], "the bulb asks for none");
         let off = LightView {
             projector_shadows: false,

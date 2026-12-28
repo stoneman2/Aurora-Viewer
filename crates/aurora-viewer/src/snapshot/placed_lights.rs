@@ -20,7 +20,7 @@
 //! written anew here (NOTICE.md).
 
 use crate::camera::presets::{from_global, to_global};
-use aurora_render::{PointLight, Projector};
+use aurora_render::{LightSource, PointLight, Projector};
 use glam::{DVec3, Mat3, Quat, Vec3};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::ops::RangeInclusive;
@@ -70,9 +70,8 @@ const BLUR_DEPTH: f32 = 10_000.0;
 /// A new prim light's falloff (LLLightParams: 0.75), halved like every
 /// local light's (`scene::lights`, DEFERRED_LIGHT_FALLOFF).
 const FALLOFF: f32 = 0.75 * 0.5;
-/// `PointLight::source_id` of the first placed light: past the ids the
-/// traced shadows compare with the faces' objects (rt_shadows.rs
-/// `emitter_key`), still followed from a frame to the next as it is moved.
+/// `LightSource::Client` of the first placed light: past client-lamp IDs,
+/// still followed from a frame to the next as it is moved.
 const SOURCE_ID: u32 = 1 << 24;
 
 /// What a light shines like.
@@ -448,7 +447,7 @@ impl PlacedLight {
                 falloff: FALLOFF,
                 projector,
                 source_radius: 0.0,
-                source_id: SOURCE_ID + u32::from(self.slot),
+                source: LightSource::Client(u64::from(SOURCE_ID + u32::from(self.slot))),
             },
             texture,
         })
@@ -464,7 +463,15 @@ pub fn sharpen(projector: &mut Projector) {
 
 /// Whether a frame's light is a studio light's.
 pub fn is_placed(light: &PointLight) -> bool {
-    light.source_id >= SOURCE_ID
+    matches!(light.source, LightSource::Client(id) if id >= u64::from(SOURCE_ID))
+}
+
+/// Stable slot identity of a placed light, if this is one.
+pub fn placed_source_id(light: &PointLight) -> Option<u32> {
+    match light.source {
+        LightSource::Client(id) if id >= u64::from(SOURCE_ID) => u32::try_from(id).ok(),
+        _ => None,
+    }
 }
 
 /// A set of studio lights, the world's or the Avatar Studio's, and the one
@@ -825,7 +832,10 @@ mod tests {
         let eye = from_global(ORIGIN, EYE);
         let slots = |lights: &PlacedLights, eye: Vec3| {
             let drawn = lights.frame_lights(&WORLD, 7, eye, 128.0, &|_| None);
-            drawn.iter().map(|l| l.light.source_id - SOURCE_ID).collect::<Vec<_>>()
+            drawn
+                .iter()
+                .map(|l| placed_source_id(&l.light).expect("placed light") - SOURCE_ID)
+                .collect::<Vec<_>>()
         };
         assert_eq!(slots(&lights, eye), [0, 1, 2, 3]);
         lights.lights[0].on = false;

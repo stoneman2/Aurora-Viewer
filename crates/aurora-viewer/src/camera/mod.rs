@@ -3031,6 +3031,17 @@ impl Camera {
         self.frame_rotation(agent) * (self.offset_initial(s) * self.zoom_fraction * self.offset_scale(s))
     }
 
+    fn sync_flycam_lens_preference(&mut self, fov: f32) {
+        if self.flycam_lens.is_some_and(|(original, _)| original != fov) {
+            // A subsequent lens edit takes ownership of the value, including
+            // when the user later returns to the pre-flight preference.
+            self.flycam_lens = Some((fov, fov));
+            if let Some(flycam) = &mut self.flycam {
+                flycam.set_fov(fov);
+            }
+        }
+    }
+
     fn update_unrestricted(&mut self, world: &mut World, s: &CameraSettings, preference: f32, f: &FrameInput) {
         let interaction = self.interaction_active(s);
         if self.interaction_settings != s.interaction {
@@ -5228,7 +5239,7 @@ mod tests {
         assert_eq!(cam.near, s.immersive.near);
         assert_eq!(s.fov, ordinary);
         cam.press_mouselook_zoom(&s, 1.0);
-        assert!((cam.base_fov(&s) - 85.0f32.to_radians()).abs() < 1e-5);
+        assert!((cam.base_fov(&s, None) - 85.0f32.to_radians()).abs() < 1e-5);
         cam.release_mouselook_zoom(&mut s);
         cam.change_to_default(&mut world.agent, &s);
         cam.update(&mut world, &s, &frame(1.0));
@@ -5375,6 +5386,7 @@ mod tests {
                 camera.seat = Some(Seat {
                     local_yaw: 0.3,
                     written_yaw: 0.0,
+                    object: None,
                 });
                 let mut agent = AgentState::default();
                 camera.target = camera.mouselook_aim(&agent);

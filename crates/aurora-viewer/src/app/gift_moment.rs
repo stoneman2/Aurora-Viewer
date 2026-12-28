@@ -219,7 +219,7 @@ impl App {
                 falloff: 0.2,
                 projector: None,
                 source_radius: 0.0,
-                source_id: 0,
+                source: aurora_render::LightSource::None,
             });
         }
         (lights, shadows)
