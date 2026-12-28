@@ -23,17 +23,14 @@ pub fn page(cx: &mut Cx) {
         cx.keywords("RLVa RLV RestrainedLove")
             .toggle(tr!("rlva-enable"), tr!("rlva-enable-hint"), &field!(rlva_enabled));
         cx.note(tr!("rlva-live-toggle-hint"));
-        cx.keywords("RLVa RLV console locks exceptions modifiers").row_with(
-            tr!("rlva-tools-title"),
-            tr!("rlva-tools-hint"),
-            &Nothing,
-            |ui, _, state, _| {
+        cx.link_as("rlva.tools")
+            .keywords("RLVa RLV console locks exceptions modifiers")
+            .row_with(tr!("rlva-tools-title"), tr!("rlva-tools-hint"), &Nothing, |ui, _, state, _| {
                 if ui.button(tr!("rlva-tools-open")).clicked() {
                     state.rlva_tools.open = true;
                 }
                 false
-            },
-        );
+            });
         cx.greyed(!cx.s.rlva_enabled);
         cx.toggle(tr!("rlva-ooc"), &read_at_start(tr!("rlva-ooc-hint")), &field!(rlva.allow_ooc));
         cx.toggle(tr!("rlva-ellipsis"), tr!("rlva-ellipsis-hint"), &field!(rlva.show_ellipsis));
@@ -153,23 +150,22 @@ pub fn page(cx: &mut Cx) {
             });
         }
         cx.greyed(false);
-        cx.keywords("RLVa RLV RestrainedLove")
+        cx.link_as("rlva.active")
+            .keywords("RLVa RLV RestrainedLove")
             .below()
             .row_with(tr!("rlva-active"), "", &Nothing, |ui, _, st, _| {
                 ui.vertical(|ui| {
                     if st.rlva_restrictions.is_empty() {
                         ui.label(tr!("rlva-none"));
                     } else {
-                        egui::ScrollArea::vertical().id_salt("rlva-active").max_height(140.0).show_rows(
-                            ui,
-                            ui.spacing().interact_size.y,
-                            st.rlva_restrictions.len(),
-                            |ui, rows| {
+                        crate::ui::scroll_area::ScrollArea::vertical()
+                            .id_salt("rlva-active")
+                            .max_height(140.0)
+                            .show_rows(ui, ui.spacing().interact_size.y, st.rlva_restrictions.len(), |ui, rows| {
                                 for (source, command) in &st.rlva_restrictions[rows] {
                                     ui.label(format!("@{command}")).on_hover_text(source.to_string());
                                 }
-                            },
-                        );
+                            });
                     }
                 });
                 false

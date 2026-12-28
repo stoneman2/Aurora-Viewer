@@ -9,6 +9,9 @@
 //   newview/llvovolume.cpp, newview/llvovolume.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llinventorypanel.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -337,7 +340,10 @@ impl BuildTool {
     }
 
     /// A picker choice (OK, or a live one) with the inventory item behind it:
-    /// the item's rules first (`admit_item`), once per choice.
+    /// the item's rules first, once per choice. The picker's own filter
+    /// (`texture_drop::picker_takes`), checked again here: a greyed-out row
+    /// is never applied, whichever way it was chosen (Firestorm's
+    /// list cannot select it). Then `admit_item`.
     fn apply_choice(&mut self, world: &mut World, env: &mut Env, id: Uuid, item: Option<Uuid>) {
         if let Some(item) = item
             && let Some(session) = &self.ui.texture_edit
@@ -345,6 +351,13 @@ impl BuildTool {
         {
             let target = session.target;
             let sel = session.resolve(self, world);
+            if !super::texture::texture_drop::picker_takes(world, &sel, target, item) {
+                world.system_notice(
+                    aurora_i18n::tr!("build-ui-texture-drop-restricted"),
+                    crate::world::notice_topics::Topic::Items,
+                );
+                return;
+            }
             if let Err(text) = self.admit_item(world, item, &admit_targets(target, &sel)) {
                 world.system_notice(text, crate::world::notice_topics::Topic::Items);
                 return;
@@ -367,7 +380,7 @@ impl BuildTool {
         self.restore_texture_preview(world, env);
     }
 
-    pub(super) fn dismiss_texture_picker(&mut self) {
+    pub(in crate::build) fn dismiss_texture_picker(&mut self) {
         self.ui.picker.open = false;
         self.ui.pick_target = None;
         self.ui.texture_edit = None;
@@ -639,6 +652,7 @@ mod tests {
         let avatars = Arc::new(crate::scene::avatar::AvatarLibrary::load());
         let mut world = World::new(avatars.clone());
         world.agent_id = crate::demo::DEMO_AGENT;
+        world.inventory.owner = world.agent_id;
         for event in crate::demo::events() {
             if matches!(event, aurora_net::NetEvent::ObjectUpdates { .. }) {
                 world.apply(event);
@@ -702,6 +716,106 @@ mod tests {
         }
         tool.ui.pick_target = Some(target);
         tool.ui.texture_edit = None;
+    }
+
+    /// Over the photo mode, Escape is the open picker's before the
+    /// selection's: it is its Cancel, which gives the texture back.
+    #[test]
+    fn escape_over_the_photo_mode_cancels_the_picker() {
+        fixture(|world, tool, env, prims| {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            tool.open = true;
+            tool.ui.over_photo = true;
+            let before = texture(world, prims[0], 0);
+            open_from_swatch(tool, PickTarget::Diffuse, before);
+            settle(&ctx, tool, world, env, 0.0);
+            assert!(super::super::asks(&ctx, tool), "Escape is the picker's");
+            // a choice shown at once on the object, not confirmed
+            tool.apply_choice(world, env, Uuid::from_u128(777), None);
+            assert_ne!(texture(world, prims[0], 0), before);
+            let selection = tool.selection.clone();
+            let mut settings = crate::build::BuildSettings::default();
+            let p = crate::theme::Theme::default().palette();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+                    time: Some(5.0),
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |_| {
+                    super::super::shortcuts(&ctx, tool, world, &mut settings);
+                    show(&ctx, &p, tool, world, env);
+                },
+            );
+            output.textures_delta.clear();
+            assert!(!tool.ui.picker.open);
+            assert_eq!(texture(world, prims[0], 0), before, "given back");
+            assert!(tool.open);
+            assert_eq!(tool.selection, selection);
+            assert!(!super::super::asks(&ctx, tool), "the next Escape clears the selection");
+        });
+    }
+
+    /// Escape and a click on another swatch in one frame: the picker that
+    /// opens is not the one that was cancelled.
+    #[test]
+    fn a_picker_opened_after_a_cancel_stays_open() {
+        fixture(|world, tool, env, prims| {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            let current = texture(world, prims[0], 0);
+            open_from_swatch(tool, PickTarget::Diffuse, current);
+            settle(&ctx, tool, world, env, 0.0);
+            tool.ui.picker.ask_cancel();
+            open_from_swatch(tool, PickTarget::Diffuse, current);
+            settle(&ctx, tool, world, env, 5.0);
+            assert!(tool.ui.picker.open);
+        });
+    }
+
+    /// A dialog over the picker ("Save material as") keeps its Escape.
+    #[test]
+    fn escape_under_a_dialog_leaves_the_picker_open() {
+        fixture(|world, tool, env, prims| {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            tool.open = true;
+            tool.ui.over_photo = true;
+            let current = texture(world, prims[0], 0);
+            open_from_swatch(tool, PickTarget::Diffuse, current);
+            settle(&ctx, tool, world, env, 0.0);
+            let mut settings = crate::build::BuildSettings::default();
+            let p = crate::theme::Theme::default().palette();
+            for (n, escape) in [false, false, true].into_iter().enumerate() {
+                let key = egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+                    time: Some(5.0 + n as f64),
+                    events: if escape { vec![key] } else { Vec::new() },
+                    ..Default::default()
+                };
+                crate::ui::login::test_output(ctx.run_ui(input, |_| {
+                    super::super::shortcuts(&ctx, tool, world, &mut settings);
+                    show(&ctx, &p, tool, world, env);
+                    crate::ui::widgets::Modal::new(egui::Id::unique("over_the_picker")).show(&ctx, |ui| ui.label("Save as"));
+                }));
+            }
+            assert!(tool.ui.picker.open);
+        });
     }
 
     fn settle(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, env: &mut Env, time: f64) -> HashMap<String, egui::Pos2> {
@@ -1023,6 +1137,147 @@ mod tests {
                         assert_eq!(texture(world, idx, 0), texture_before);
                     }
                 }
+            });
+        }
+    }
+
+    /// The fixture's prims with a base material on face 0 and the maps 400
+    /// and 401 in its override, on objects the agent owns and does not sell
+    /// (their contents listed), and one inventory texture of the map 400
+    /// with `owner_mask`.
+    fn pbr_map_faces(world: &mut World, tool: &mut BuildTool, prims: &[usize], owner_mask: u32) -> Uuid {
+        use crate::world::inventory::actions;
+        let (root, item) = (Uuid::from_u128(10), Uuid::from_u128(11));
+        world.inventory.root = root;
+        world.inventory.folders.insert(
+            root,
+            Folder {
+                info: InvFolder {
+                    id: root,
+                    name: "Textures".into(),
+                    ..Default::default()
+                },
+                children: vec![],
+                items: vec![item],
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        world.inventory.items.insert(
+            item,
+            InvItem {
+                id: item,
+                parent: root,
+                asset_id: Uuid::from_u128(400),
+                inv_type: 0,
+                name: "A map".into(),
+                owner: world.agent_id,
+                base_mask: actions::FULL,
+                owner_mask,
+                ..Default::default()
+            },
+        );
+        for (n, &idx) in prims.iter().enumerate() {
+            let o = world.objects.get_mut(idx).unwrap();
+            o.update_flags |= crate::ui::context::flags::OBJECT_YOU_OWNER;
+            o.extra.render_materials.push((0, Uuid::from_u128(300 + n as u128)));
+            let (key, object) = (o.key, o.full_id);
+            world.gltf_overrides.insert(
+                key,
+                Arc::from(vec![(
+                    0,
+                    PbrOverride {
+                        textures: [Uuid::from_u128(400 + n as u128); 4],
+                        ..Default::default()
+                    },
+                )]),
+            );
+            tool.props.insert(
+                object,
+                aurora_net::build::ObjectProps {
+                    object_id: object,
+                    full: true,
+                    ..Default::default()
+                },
+            );
+            tool.contents_ready(world, idx);
+            tool.on_task_inventory(world, object, Some(1), Vec::new());
+        }
+        item
+    }
+
+    #[test]
+    fn a_pbr_map_picker_on_faces_that_differ_never_confirms_a_greyed_out_map() {
+        // FSPanelFace::postBuild filters the PBR map swatches to copy and
+        // transfer, and LLInventoryPanel::setSelectionByID selects only an
+        // item that passes that filter: the picker opened on faces whose maps
+        // differ stays tentative, OK off, while the first face's map is held
+        // only by an item the filter greys out.
+        use crate::world::inventory::actions;
+        let (copy, modify, transfer) = (actions::COPY, actions::MODIFY, actions::TRANSFER);
+        for (owner_mask, taken) in [
+            (actions::FULL, true),
+            (copy | transfer, true),
+            (copy | modify, false),
+            (modify | transfer, false),
+        ] {
+            fixture(|world, tool, env, prims| {
+                let item = pbr_map_faces(world, tool, prims, owner_mask);
+                let map = Uuid::from_u128(400);
+                let ctx = egui::Context::default();
+                crate::theme::Theme::default().apply(&ctx, 1.0);
+                let before: Vec<_> = prims.iter().map(|&idx| BuildTool::gltf_override(world, idx, 0)).collect();
+                assert_ne!(before[0], before[1]);
+                open_from_swatch(tool, PickTarget::PbrMap(0), map);
+                let positions = settle(&ctx, tool, world, env, 0.0);
+                assert_eq!(tool.ui.picker.tentative(), !taken, "mask {owner_mask:#x}");
+                click(&ctx, tool, world, env, 1.0, positions[aurora_i18n::tr!("common-ok")]);
+                if taken {
+                    assert!(!tool.ui.picker.open, "mask {owner_mask:#x}: OK takes the highlighted map");
+                    for &idx in prims {
+                        assert_eq!(BuildTool::gltf_override(world, idx, 0).textures[0], map);
+                    }
+                } else {
+                    assert!(tool.ui.picker.open, "mask {owner_mask:#x}: OK is greyed out");
+                    for (&idx, over) in prims.iter().zip(&before) {
+                        assert_eq!(&BuildTool::gltf_override(world, idx, 0), over, "mask {owner_mask:#x}");
+                    }
+                    assert!(world.inventory.items.contains_key(&item));
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_picker_choice_is_checked_again_with_the_picker_filter() {
+        // Whichever way a picker choice was made, the item behind it goes on
+        // the faces only if the picker would take it (`picker_takes`): one
+        // rule for the greyed-out rows and for what is applied.
+        use crate::world::inventory::actions;
+        let (copy, modify, transfer) = (actions::COPY, actions::MODIFY, actions::TRANSFER);
+        for (owner_mask, taken) in [
+            (actions::FULL, true),
+            (copy | transfer, true),
+            (copy | modify, false),
+            (modify | transfer, false),
+        ] {
+            fixture(|world, tool, env, prims| {
+                let item = pbr_map_faces(world, tool, prims, owner_mask);
+                let map = Uuid::from_u128(400);
+                // one object, map 401: a no-copy item could go on it
+                let idx = prims[1];
+                tool.selection = vec![world.objects.get(idx).unwrap().key];
+                open(tool, world, env, PickTarget::PbrMap(0));
+                let before = BuildTool::gltf_override(world, idx, 0);
+                tool.apply_choice(world, env, map, Some(item));
+                let after = BuildTool::gltf_override(world, idx, 0);
+                if taken {
+                    assert_eq!(after.textures[0], map, "mask {owner_mask:#x}");
+                } else {
+                    assert_eq!(after, before, "mask {owner_mask:#x}: the map stays");
+                    assert!(world.inventory.items.contains_key(&item), "mask {owner_mask:#x}: the item stays");
+                }
+                tool.dismiss_texture_picker();
             });
         }
     }
